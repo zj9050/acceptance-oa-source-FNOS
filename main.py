@@ -644,14 +644,6 @@ def insert_position():
 
 _INVALID_FN = re.compile(r'[\\/:*?"<>|]')
 
-def _board_name():
-    """工作台名称（导出文件默认命名用）。"""
-    name = str(get_settings().get("board", {}).get("name") or "统计表").strip() or "统计表"
-    if name.lower() in _BOARD_NAME_JUNK:
-        name = "统计表"
-    return name
-
-
 def _board_name_by_id(board_id):
     """某张数据表的名称（导出文件默认命名 / 标签显示用）。"""
     conn = db()
@@ -1748,19 +1740,6 @@ def save_column_order():
     invalidate_cache(bid)
     log_action("调整列顺序", f"表{bid}", " → ".join(valid[i] for i in ids))
     return jsonify({"ok": True, "msg": "列顺序已保存"})
-
-
-@app.route("/api/board", methods=["PUT"])
-@admin_required
-def save_board():
-    data = request.get_json(force=True) or {}
-    name = (data.get("name") or "").strip()[:30]
-    if not name:
-        return jsonify({"ok": False, "msg": "项目名称不能为空"}), 400
-    board = dict(BOARD_DEFAULTS)
-    board["name"] = name
-    save_setting("board", board)
-    return jsonify({"ok": True, "msg": "项目名称已保存"})
 
 
 # ---------- 记录 ----------
