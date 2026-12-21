@@ -1504,15 +1504,18 @@ function getAutoLogin(){
 function clearAutoLogin(){ try{ localStorage.removeItem(REMEMBER_KEY); }catch(e){} }
 
 // ---------- 多表（数据表）辅助 ----------
-function syncBoards(boards){
+function syncBoards(boards, lastId){
   BOARD_LIST = Array.isArray(boards) ? boards.slice() : [];
-  const exist = BOARD_LIST.find(b=>b.id===CUR_BOARD_ID);
-  if(!exist && BOARD_LIST.length){
-    CUR_BOARD_ID = BOARD_LIST[0].id;
-    CUR_PERM = BOARD_LIST[0].perm || "read";
-  }else if(exist){
-    CUR_PERM = exist.perm || CUR_PERM;
-  }
+  let target = null;
+  if(lastId != null) target = BOARD_LIST.find(b=>b.id===lastId);
+  if(!target) target = BOARD_LIST.find(b=>b.id===CUR_BOARD_ID);
+  if(!target && BOARD_LIST.length) target = BOARD_LIST[0];
+  if(target){ CUR_BOARD_ID = target.id; CUR_PERM = target.perm || "read"; }
+}
+function reportActiveBoard(){
+  if(CUR_BOARD_ID==null) return Promise.resolve();
+  return fetch("/api/boards/active",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({board_id:CUR_BOARD_ID})}).catch(()=>{});
 }
 function currentBoard(){ return BOARD_LIST.find(b=>b.id===CUR_BOARD_ID); }
 function resetBoardState(){
@@ -1553,6 +1556,7 @@ async function switchBoard(id){
   CUR_BOARD_ID=id; CUR_PERM=b.perm||"read";
   resetBoardState(); renderTabs();
   await loadRecords();
+  reportActiveBoard();
 }
 async function newBoard(){
   const name=await uiPrompt("新建数据表","请输入数据表名称：","");
@@ -1595,7 +1599,7 @@ async function doLogin(){
     const d = await r.json();
     if(!d.ok){ toast(d.msg,"err"); return; }
     ME = d.user;
-    syncBoards(d.boards);
+    syncBoards(d.boards, d.last_board_id);
     if(d.board){ BOARD = d.board; document.title = BOARD.name || "业务统计"; $("brandName").textContent = BOARD.name || "业务统计"; }
     saveAutoLogin(username, password);
     toast("登录成功，欢迎 "+d.user.display,"ok");
@@ -1604,6 +1608,7 @@ async function doLogin(){
 }
 
 async function doLogout(){
+  await reportActiveBoard();
   clearAutoLogin();
   await fetch("/api/logout",{method:"POST"});
   toast("已退出登录","info");
@@ -1635,7 +1640,7 @@ async function me(){
   if(r.status !== 401){
     const d = await r.json();
     ME = d.user;
-    syncBoards(d.boards);
+    syncBoards(d.boards, d.last_board_id);
     if(d.board){ BOARD = d.board; document.title = BOARD.name || "业务统计"; $("brandName").textContent = BOARD.name || "业务统计"; }
     defaultSort = d.default_sort || {col:"",dir:""};
     enterApp();
@@ -1649,7 +1654,7 @@ async function me(){
     const ld = await lr.json();
     if(ld.ok){
       ME = ld.user;
-      syncBoards(ld.boards);
+      syncBoards(ld.boards, ld.last_board_id);
       if(ld.board){ BOARD = ld.board; document.title = BOARD.name || "业务统计"; $("brandName").textContent = BOARD.name || "业务统计"; }
       defaultSort = ld.default_sort || {col:"",dir:""};
       enterApp();
@@ -2036,7 +2041,10 @@ function computeRowHeights(){
   totalH = acc;
 }
 
-async function loadColWidths(){
+let _settingsLoaded = false;
+async function loadColWidths(force){
+  // 列宽 / 行显示 / 详情布局为全局设置，不随数据表变化；会话内缓存一次，切表复用，避免每次切表额外请求
+  if(_settingsLoaded && !force) return;
   try{
     const r = await fetch("/api/settings");
     const d = await r.json();
@@ -2044,6 +2052,7 @@ async function loadColWidths(){
     rowDisplay = (d.settings && d.settings.row_display) || {max_lines: 0, h_align: "left", v_align: "center", indent: 0};
     detailLayout = (d.settings && d.settings.detail_layout) || {mode: "column"};
     applyRowDisplay();
+    _settingsLoaded = true;
   }catch(e){ colWidths = {}; }
 }
 
@@ -4228,6 +4237,7 @@ async function loadExportSettings(){
       rowDisplay = d.settings.row_display || {max_lines: 0, h_align: "left", v_align: "center", indent: 0};
       detailLayout = d.settings.detail_layout || {mode: "column"};
       applyRowDisplay();
+      _settingsLoaded = true;
       BOARD = d.settings.board || BOARD;
       $("brandName").textContent = BOARD.name || "业务统计";
       document.title = BOARD.name || "业务统计";
