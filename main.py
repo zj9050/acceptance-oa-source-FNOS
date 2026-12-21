@@ -390,18 +390,35 @@ DEFAULT_USERS = [
 
 
 def db():
-    conn = sqlite3.connect(DB_PATH, timeout=10)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA busy_timeout=10000")
-    # 登记到请求级上下文：即使路由中途抛异常，请求结束时也兜底关闭，避免连接持有写事务导致 database is locked
-    try:
-        g.setdefault("_db_conns", []).append(conn)
-    except RuntimeError:
-        pass
-    return conn
+    # 容器刚重建 / 绑定挂载句柄竞争的瞬间，连接或 WAL 切换可能短暂失败；
+    # 短延时重试若干次，避免把瞬时竞争直接抛成 500。正常路径首次即成功，无额外开销。
+    last_exc = None
+    conn = None
+    for attempt in range(3):
+        try:
+            conn = sqlite3.connect(DB_PATH, timeout=10)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA busy_timeout=10000")
+            # 登记到请求级上下文：即使路由中途抛异常，请求结束时也兜底关闭，避免连接持有写事务导致 database is locked
+            try:
+                g.setdefault("_db_conns", []).append(conn)
+            except RuntimeError:
+                pass
+            return conn
+        except sqlite3.OperationalError as e:
+            last_exc = e
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            conn = None
+            if attempt < 2:
+                time.sleep(0.12)
+    raise last_exc
 
 
 @app.teardown_request
