@@ -110,6 +110,10 @@ def _gzip_json(resp):
 # ---------- 附件存储 ----------
 UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+# 表格缩略图缓存目录（可由原图随时重建，不纳入备份包）
+THUMB_DIR = os.path.join(DATA_DIR, "thumbs")
+os.makedirs(THUMB_DIR, exist_ok=True)
+THUMB_SIZE = 180
 IMAGE_EXTS = {"jpg", "jpeg", "png", "gif", "webp", "bmp"}
 ALLOWED_EXTS = IMAGE_EXTS | {"pdf"}
 MIME_MAP = {
@@ -2164,6 +2168,41 @@ def upload_file():
     return jsonify({"ok": True, "file": stored, "name": base, "size": len(raw), "mime": mime})
 
 
+def _thumb_cache_path(orig_path, fn):
+    """按原图文件名 + 大小 + 纳秒 mtime 生成缓存缩略图路径；原图变更后自动失效。"""
+    try:
+        st = os.stat(orig_path)
+        safe = re.sub(r'[^A-Za-z0-9._-]', '_', fn)
+        return os.path.join(THUMB_DIR, f"{safe}.{st.st_mtime_ns}_{st.st_size}.jpg")
+    except OSError:
+        return None
+
+
+def _serve_thumbnail(orig_path, fn):
+    """生成/返回缓存缩略图（最长边 THUMB_SIZE）。非图片或处理失败时返回 None，由调用方回退原图。"""
+    ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
+    if ext not in IMAGE_EXTS:
+        return None
+    tp = _thumb_cache_path(orig_path, fn)
+    if tp is None:
+        return None
+    try:
+        if not os.path.isfile(tp):
+            from PIL import Image
+            with Image.open(orig_path) as im:
+                im = im.convert("RGB")
+                im.thumbnail((THUMB_SIZE, THUMB_SIZE), Image.LANCZOS)
+                im.save(tp, "JPEG", quality=82, optimize=True)
+        return send_file(tp, mimetype="image/jpeg")
+    except Exception:
+        try:
+            if tp and os.path.isfile(tp):
+                os.remove(tp)
+        except OSError:
+            pass
+        return None
+
+
 @app.route("/api/files/<fname>")
 @login_required
 def serve_file(fname):
@@ -2177,6 +2216,11 @@ def serve_file(fname):
         return jsonify({"ok": False, "msg": "文件不存在"}), 404
     if not board_can_read(owner):
         return jsonify({"ok": False, "msg": "无权查看该附件"}), 403
+    # 表格缩略图模式：返回后端生成的缓存缩略图；失败/非图片回退原图
+    if request.args.get("thumb") == "1":
+        resp = _serve_thumbnail(path, fn)
+        if resp is not None:
+            return resp
     mime, _ = mimetypes.guess_type(fn)
     ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
     if ext in MIME_MAP:
@@ -2570,6 +2614,27 @@ def _export_rows(body, cols, board_id=None):
     return _sort_rows(records, cols, sort_col, sort_dir)
 
 
+def _xl_image_thumb(path, max_w, max_h):
+    """用 PIL 先把原图缩到导出缩略图尺寸，返回 (BytesIO, w, h)；失败返回 None。
+
+    避免 openpyxl 直接解码全尺寸原图位图常驻内存，降低大图导出的峰值。
+    """
+    try:
+        from PIL import Image
+        im = Image.open(path)
+        im = im.convert("RGB")
+        w0, h0 = im.size
+        scale = min(max_w / w0, max_h / h0, 1)
+        nw, nh = max(1, int(w0 * scale)), max(1, int(h0 * scale))
+        im = im.resize((nw, nh), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=80)
+        buf.seek(0)
+        return buf, nw, nh
+    except Exception:
+        return None
+
+
 def _sniff_image_ext(data, ext_hint=""):
     """根据扩展名提示与文件头嗅探图片扩展名，非图片返回 None。"""
     ext = (ext_hint or "").lower().lstrip(".")
@@ -2708,12 +2773,15 @@ def export_excel():
                     continue  # PDF 等非图片不在 Excel 内嵌，保留文件名兜底
                 if not have_xl_image:
                     break
+                t = _xl_image_thumb(p, THUMB_W, THUMB_H)
+                if t is None:
+                    continue
+                buf, iw, ih = t
                 try:
-                    img = XLImage(p)
-                    w0, h0 = img.width or 1, img.height or 1
-                    scale = min(THUMB_W / w0, THUMB_H / h0, 1)
-                    img.width = max(1, int(w0 * scale))
-                    img.height = max(1, int(h0 * scale))
+                    img = XLImage(buf)
+                    img.width = iw
+                    img.height = ih
+                    img._oa_buf = buf  # 保持字节缓冲存活直到 wb.save
                     placed_imgs.append(img)
                 except Exception:
                     continue
