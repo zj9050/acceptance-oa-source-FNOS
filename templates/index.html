@@ -128,6 +128,24 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .role-tag{font-size:12px;padding:4px 12px;border-radius:20px;background:var(--primary-soft);color:var(--primary)}
 .role-tag.editor{background:#fdf6ec;color:var(--warn)}
 .role-tag.viewer{background:#f0f9eb;color:var(--ok)}
+.board-tabs{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px clamp(12px,2vw,28px) 0;background:transparent}
+.board-tab{display:flex;align-items:center;gap:6px;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--text);font-size:13px;cursor:pointer;transition:all .18s}
+.board-tab:hover{border-color:var(--primary-2);background:var(--primary-soft)}
+.board-tab.active{background:var(--primary);border-color:var(--primary);color:#fff}
+.board-tab .bt-ops{display:none;align-items:center;gap:4px;margin-left:2px}
+.board-tab.active .bt-ops,.board-tab:hover .bt-ops{display:inline-flex}
+.bt-op{border:none;background:transparent;color:inherit;font-size:13px;line-height:1;padding:2px 3px;border-radius:4px;opacity:.75}
+.bt-op:hover{opacity:1;background:rgba(255,255,255,.18)}
+.board-tab:not(.active) .bt-op{color:var(--muted)}
+.board-tab-add{display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:8px;border:1px dashed var(--primary-2);background:#fff;color:var(--primary);font-size:18px;cursor:pointer;transition:all .18s}
+.board-tab-add:hover{background:var(--primary-soft)}
+.grant-matrix{width:100%;border-collapse:collapse}
+.grant-matrix th,.grant-matrix td{border:1px solid var(--line-soft);padding:8px 10px;text-align:center;font-size:13px}
+.grant-matrix th{background:var(--bg);font-weight:600}
+.grant-matrix td.gm-user{text-align:left}
+.grant-matrix select{min-width:108px}
+.gm-sub{font-size:12px;color:var(--muted-2)}
+.gm-note{font-size:12px;color:var(--muted)}
 .wrap{width:100%;max-width:100%;margin:0 auto;padding:clamp(12px,2vw,22px) clamp(12px,2vw,28px)}
 #listWrap{flex:1;min-height:0;display:flex;flex-direction:column;padding-bottom:0}
 #settingsView{flex:1;min-height:0;overflow:auto}
@@ -602,6 +620,8 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
     </div>
   </div>
 
+  <div class="board-tabs" id="boardTabs"></div>
+
   <div class="wrap" id="listWrap">
     <div class="filter-bar">
       <div class="filter-top">
@@ -834,6 +854,20 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
             <thead><tr><th>账号</th><th>显示名</th><th>角色权限</th><th>操作</th></tr></thead>
             <tbody id="userTbody"></tbody>
           </table>
+        </div>
+      </div>
+
+      <div class="setting-card wide" id="adminGrantBlock">
+        <div class="section-title">按数据表分配权限</div>
+        <div class="hint">为每个账号在各数据表上单独设置「不可见 / 只读 / 可编辑」；超级管理员对所有数据表默认可编辑，无需配置。未单独配置时，按账号角色回退（编辑员可编辑、普通用户只读）。</div>
+        <div class="table-card" style="margin-top:8px;overflow-x:auto">
+          <table class="grant-matrix">
+            <thead><tr id="grantHeadRow"></tr></thead>
+            <tbody id="grantTbody"></tbody>
+          </table>
+        </div>
+        <div class="filter-actions" style="margin-top:8px">
+          <button class="btn sm" onclick="saveGrants()">保存授权</button>
         </div>
       </div>
 
@@ -1135,7 +1169,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
       </div>
     </div>
     <div class="modal-foot">
-      <button class="btn ghost" id="btnBadRows" style="display:none" onclick="window.location.href='/api/import/bad-rows'">下载错误行</button>
+      <button class="btn ghost" id="btnBadRows" style="display:none" onclick="downloadBadRows()">下载错误行</button>
       <button class="btn ghost" onclick="closeImport()">取消</button>
       <button class="btn" onclick="submitImport()">开始导入</button>
     </div>
@@ -1207,6 +1241,19 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
   </div>
 </div>
 
+<!-- 通用输入弹窗 -->
+<div class="confirm-mask" id="promptMask">
+  <div class="confirm-box">
+    <h3 id="pfTitle">请输入</h3>
+    <p id="pfMsg"></p>
+    <div class="field" style="margin-top:4px"><input id="pfInput" maxlength="50" placeholder="请输入名称" autocomplete="off"></div>
+    <div class="confirm-actions">
+      <button class="btn ghost" onclick="pfCancel()">取消</button>
+      <button class="btn" id="pfOk" onclick="pfOk()">确认</button>
+    </div>
+  </div>
+</div>
+
 <!-- 审计日志弹窗（管理员） -->
 <div class="mask" id="auditMask">
   <div class="modal" style="width:760px">
@@ -1273,6 +1320,13 @@ let ALL = [];           // 当前页记录（服务端分页返回）
 let viewRows = [];
 let BOARD = {name:"工作台"};
 let current = {id:null};
+
+// ---------- 多表（数据表）状态 ----------
+let BOARD_LIST = [];    // 当前账号可见的数据表 [{id,name,perm}]
+let CUR_BOARD_ID = null; // 当前选中的数据表 id
+let CUR_PERM = "read";   // 当前表权限 none/read/edit
+const isAdmin = () => ME.role === "admin";
+const canEditNow = () => isAdmin() || CUR_PERM === "edit";
 let sortState = {col:"", dir:""};
 let defaultSort = {col:"", dir:""};
 let _loadSeq = 0;
@@ -1359,6 +1413,88 @@ function getAutoLogin(){
 }
 function clearAutoLogin(){ try{ localStorage.removeItem(REMEMBER_KEY); }catch(e){} }
 
+// ---------- 多表（数据表）辅助 ----------
+function syncBoards(boards){
+  BOARD_LIST = Array.isArray(boards) ? boards.slice() : [];
+  const exist = BOARD_LIST.find(b=>b.id===CUR_BOARD_ID);
+  if(!exist && BOARD_LIST.length){
+    CUR_BOARD_ID = BOARD_LIST[0].id;
+    CUR_PERM = BOARD_LIST[0].perm || "read";
+  }else if(exist){
+    CUR_PERM = exist.perm || CUR_PERM;
+  }
+}
+function currentBoard(){ return BOARD_LIST.find(b=>b.id===CUR_BOARD_ID); }
+function resetBoardState(){
+  selectedIds = new Set(); persistChecked();
+  Object.keys(F).forEach(k=>delete F[k]);
+  PAGE=1; sortState={col:"",dir:""}; specialFilter="";
+  const fg=$("fGlobal"); if(fg) fg.value="";
+  const sf=$("specialFilter"); if(sf) sf.value="";
+  facetLoaded={}; facetPending={}; facetCache={};
+  const cs=$("checkedStat"); if(cs) cs.style.display="none";
+}
+function renderTabs(){
+  const box=$("boardTabs"); if(!box) return;
+  box.innerHTML="";
+  BOARD_LIST.forEach(b=>{
+    const tab=document.createElement("div");
+    tab.className="board-tab"+(b.id===CUR_BOARD_ID?" active":"");
+    tab.onclick=()=>switchBoard(b.id);
+    const ops=isAdmin()?`<span class="bt-ops">
+      <button class="bt-op" title="重命名" onclick="event.stopPropagation();renameBoard(${b.id})">✎</button>
+      <button class="bt-op" title="删除" onclick="event.stopPropagation();delBoard(${b.id})">✕</button></span>`:"";
+    tab.innerHTML=`<span>${esc(b.name)}</span>${ops}`;
+    box.appendChild(tab);
+  });
+  if(isAdmin()){
+    const add=document.createElement("button");
+    add.className="board-tab-add"; add.title="新建数据表"; add.textContent="+";
+    add.onclick=newBoard; box.appendChild(add);
+  }
+}
+async function refreshBoards(){
+  const r=await fetch("/api/boards"); const d=await r.json();
+  if(d.ok){ syncBoards(d.boards||[]); renderTabs(); }
+}
+async function switchBoard(id){
+  if(id===CUR_BOARD_ID) return;
+  const b=BOARD_LIST.find(x=>x.id===id); if(!b) return;
+  CUR_BOARD_ID=id; CUR_PERM=b.perm||"read";
+  resetBoardState(); renderTabs();
+  await loadRecords();
+}
+async function newBoard(){
+  const name=await uiPrompt("新建数据表","请输入数据表名称：","");
+  if(name===null) return; const nm=name.trim();
+  if(!nm){ toast("名称不能为空","err"); return; }
+  try{
+    const r=await fetch("/api/boards",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:nm})});
+    const d=await r.json(); toast(d.msg,d.ok?"ok":"err");
+    if(d.ok){ await refreshBoards(); const nb=BOARD_LIST.find(x=>x.id===d.id); if(nb) switchBoard(nb.id); }
+  }catch(e){ toast("操作失败："+e,"err"); }
+}
+async function renameBoard(id){
+  const b=BOARD_LIST.find(x=>x.id===id);
+  const name=await uiPrompt("重命名数据表","请输入新的数据表名称：",b?b.name:"");
+  if(name===null) return; const nm=name.trim();
+  if(!nm){ toast("名称不能为空","err"); return; }
+  try{
+    const r=await fetch("/api/boards/"+id,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:nm})});
+    const d=await r.json(); toast(d.msg,d.ok?"ok":"err");
+    if(d.ok) await refreshBoards();
+  }catch(e){ toast("操作失败："+e,"err"); }
+}
+async function delBoard(id){
+  const b=BOARD_LIST.find(x=>x.id===id);
+  if(!await uiConfirm("删除数据表",`确定删除数据表「${b?b.name:""}」？其列配置与记录将一并删除，不可恢复。`,true)) return;
+  try{
+    const r=await fetch("/api/boards/"+id,{method:"DELETE"});
+    const d=await r.json(); toast(d.msg,d.ok?"ok":"err");
+    if(d.ok){ await refreshBoards(); if(CUR_BOARD_ID===id){ const nb=BOARD_LIST[0]; if(nb) switchBoard(nb.id); } }
+  }catch(e){ toast("操作失败："+e,"err"); }
+}
+
 async function doLogin(){
   const username = $("loginUser").value.trim();
   const password = $("loginPass").value;
@@ -1369,6 +1505,7 @@ async function doLogin(){
     const d = await r.json();
     if(!d.ok){ toast(d.msg,"err"); return; }
     ME = d.user;
+    syncBoards(d.boards);
     if(d.board){ BOARD = d.board; document.title = BOARD.name || "业务统计"; $("brandName").textContent = BOARD.name || "业务统计"; }
     saveAutoLogin(username, password);
     toast("登录成功，欢迎 "+d.user.display,"ok");
@@ -1408,6 +1545,7 @@ async function me(){
   if(r.status !== 401){
     const d = await r.json();
     ME = d.user;
+    syncBoards(d.boards);
     if(d.board){ BOARD = d.board; document.title = BOARD.name || "业务统计"; $("brandName").textContent = BOARD.name || "业务统计"; }
     defaultSort = d.default_sort || {col:"",dir:""};
     enterApp();
@@ -1421,6 +1559,7 @@ async function me(){
     const ld = await lr.json();
     if(ld.ok){
       ME = ld.user;
+      syncBoards(ld.boards);
       if(ld.board){ BOARD = ld.board; document.title = BOARD.name || "业务统计"; $("brandName").textContent = BOARD.name || "业务统计"; }
       defaultSort = ld.default_sort || {col:"",dir:""};
       enterApp();
@@ -1439,8 +1578,9 @@ function enterApp(){
   const map = {admin:["超级管理员","admin"], editor:["编辑员","editor"], viewer:["普通用户","viewer"]};
   tag.textContent = map[ME.role][0];
   tag.className = "role-tag "+map[ME.role][1];
-  if(ME.role==="viewer"){ $("btnNew").style.display="none"; $("btnImport").style.display="none"; $("btnBulkDel").style.display="none"; }
-  if(ME.role!=="admin"){ $("btnCols").style.display="none"; $("btnAudit").style.display="none"; }
+  if(!isAdmin()){ $("btnCols").style.display="none"; $("btnAudit").style.display="none"; }
+  renderTabs();
+  applyPermVisibility();
   applySettingsRole();
   loadHidden();
   if(defaultSort && defaultSort.col){
@@ -1451,11 +1591,17 @@ function enterApp(){
   loadRecords();
 }
 
+function applyPermVisibility(){
+  const edit = canEditNow();
+  ["btnNew","btnImport","btnBulkDel"].forEach(id=>{ const el=$(id); if(el) el.style.display = edit ? "" : "none"; });
+}
+
 function ensureFilters(){
   COLS.forEach(c=>{ if(!F[c.id]) F[c.id]=freshFilter(); });
 }
 function buildQuery(){
   const p = new URLSearchParams();
+  p.set("board_id", CUR_BOARD_ID);
   p.set("page", PAGE); p.set("pageSize", PAGE_SIZE);
   const kw = $("fGlobal").value.trim();
   if(kw) p.set("kw", kw);
@@ -1490,6 +1636,13 @@ async function loadRecords(){
     if(!d.ok){ toast(d.msg,"err"); return; }
     COLS = d.columns || [];
     BOARD = d.board || {name:"工作台"};
+    if(d.board_id!=null){
+      CUR_BOARD_ID = d.board_id;
+      if(d.perm) CUR_PERM = d.perm;
+      const b=BOARD_LIST.find(x=>x.id===CUR_BOARD_ID);
+      if(b){ b.name=(d.board&&d.board.name)||b.name; b.perm=CUR_PERM; }
+      renderTabs(); applyPermVisibility();
+    }
     // 清理已被删除列的隐藏记录
     const exist = new Set(COLS.map(c=>String(c.id)));
     let pruned = false;
@@ -1716,7 +1869,7 @@ function facetsFor(cid){
 function ensureFacet(cid){
   if(facetLoaded[cid]) return Promise.resolve();
   if(facetPending[cid]) return facetPending[cid];
-  const p = fetch("/api/facets/"+encodeURIComponent(cid))
+  const p = fetch("/api/facets/"+encodeURIComponent(cid)+"?board_id="+encodeURIComponent(CUR_BOARD_ID))
     .then(r=>r.json())
     .then(d=>{
       if(d.ok){ SERVER_FACETS[cid] = d.facets || []; facetLoaded[cid] = true; }
@@ -1900,12 +2053,12 @@ function reorderCol(srcId, tgtId, before){
   COL_W.splice(ni,0,w);
   computeRowHeights();
   render();
-  if(ME.role==="admin" || ME.role==="editor") persistOrder();
+  if(canEditNow()) persistOrder();
 }
 async function persistOrder(){
   const ids = COLS.map(c=>String(c.id));
   try{
-    await fetch("/api/columns/order",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({order:ids})});
+    await fetch("/api/columns/order",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({order:ids, board_id:CUR_BOARD_ID})});
   }catch(e){}
 }
 
@@ -1986,7 +2139,7 @@ function computeColWidths(){
     const min = defMin[i] || 120, cap = defCap[i] || 220;
     return Math.max(min, Math.min(cap, m * 13 + 20));
   });
-  const idxW = 52, actW = ME.role === "viewer" ? 0 : 66;
+  const idxW = 52, actW = !canEditNow() ? 0 : 66;
   const available = Math.max(1180, (document.querySelector(".table-card")?.clientWidth || window.innerWidth) - 24) - idxW - actW;
   const used = pref.reduce((a,b)=>a+b,0);
   const leftover = Math.max(0, available - used);
@@ -2048,7 +2201,7 @@ async function resetColWidths(){
 }
 
 function headChk(){
-  if(ME.role==="viewer") return "";
+  if(!canEditNow()) return "";
   const ids = viewRows.map(r=>r.id);
   const n = ids.length, hit = ids.filter(id=>selectedIds.has(id)).length;
   const checked = n>0 && hit===n;
@@ -2094,7 +2247,7 @@ function renderHead(){
     }).join("");
     html += `<th class="col-hiddenmark"><div class="hidden-chips">${chips}</div></th>`;
   }
-  if(ME.role!=="viewer") html += `<th class="col-act">操作</th>`;
+  if(canEditNow()) html += `<th class="col-act">操作</th>`;
   tr.innerHTML = html;
 }
 
@@ -2151,7 +2304,7 @@ function render(){
   $("stat").textContent = `第 ${PAGE}/${PAGES} 页` + (sel?`，已选 ${selCount()} 格`:"");
   updateCheckedStat();
   renderPager();
-  const canEdit = ME.role!=="viewer";
+  const canEdit = canEditNow();
   const visibleN = COLS.filter(c=>!isHidden(c.id)).length;
   const span = 1 + visibleN + (hiddenCols.size?1:0) + (canEdit?1:0);
   if(start>0){
@@ -2595,7 +2748,7 @@ document.addEventListener("keydown", e=>{
     const tag=(e.target.tagName||"").toLowerCase();
     if(tag==="input"||tag==="textarea"||tag==="select") return;
     if(document.querySelector('.mask.show, #popMask.show') || document.getElementById('filterPop')) return;
-    if(ME.role!=="viewer" && selectedIds.size){ e.preventDefault(); bulkDelete(); return; }
+    if(canEditNow() && selectedIds.size){ e.preventDefault(); bulkDelete(); return; }
   }
   // 方向键移动单元格选区
   if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key)){
@@ -2606,6 +2759,7 @@ document.addEventListener("keydown", e=>{
   }
   if(e.key==="Escape"){
     if($("auditMask").classList.contains("show")){ closeAudit(); return; }
+    if($("promptMask").classList.contains("show")){ pfCancel(); return; }
     if($("confirmMask").classList.contains("show")){ cfCancel(); return; }
     closePop();
   }
@@ -2619,7 +2773,7 @@ window.addEventListener("scroll", ()=>{
 
 // ---------- 排序 ----------
 async function persistDefaultSort(){
-  if(ME.role!=="admin" && ME.role!=="editor") return;
+  if(!canEditNow()) return;
   try{
     await fetch("/api/settings/default-sort",{method:"PUT",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({col:sortState.col, dir:sortState.dir})});
@@ -2930,7 +3084,7 @@ async function saveColumn(){
   const type = pickingType;
   if(!name){ toast("请填写列名","err"); return; }
   if(type==="select" && editingOpts.length===0){ toast("选项类型至少需要一个选项","err"); return; }
-  const body = {name, type, options: editingOpts};
+  const body = {name, type, options: editingOpts, board_id:CUR_BOARD_ID};
   try{
     let r;
     if(editingColId){
@@ -2980,7 +3134,7 @@ function renderColmList(){
 
 async function moveCol(cid, dir){
   try{
-    const r = await fetch(`/api/columns/${cid}/move`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({dir})});
+    const r = await fetch(`/api/columns/${cid}/move`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({dir, board_id:CUR_BOARD_ID})});
     const d = await r.json();
     if(!d.ok){ toast(d.msg,"err"); return; }
     await loadRecords();
@@ -2992,7 +3146,7 @@ async function delCol(cid){
   const col = colById(cid);
   if(!await uiConfirm("删除列", `确定删除列「${col.name}」？该列下的全部内容将一并删除，且不可恢复。`, true)) return;
   try{
-    const r = await fetch("/api/columns/"+cid,{method:"DELETE"});
+    const r = await fetch("/api/columns/"+cid+"?board_id="+encodeURIComponent(CUR_BOARD_ID),{method:"DELETE"});
     const d = await r.json();
     toast(d.msg, d.ok?"ok":"err");
     if(d.ok){ await loadRecords(); renderColmList(); }
@@ -3064,7 +3218,7 @@ async function attDrop(e, zone, hidId){
 async function uploadFiles(hidId, files){
   const list = attHiddenList(hidId);
   for(const f of files){
-    const fd = new FormData(); fd.append("file", f);
+    const fd = new FormData(); fd.append("file", f); fd.append("board_id", CUR_BOARD_ID);
     try{
       const r = await fetch("/api/upload",{method:"POST",body:fd});
       const d = await r.json();
@@ -3117,7 +3271,7 @@ async function inlineDrop(e, zone, cid){
   await uploadInlineFile(cid, f);
 }
 async function uploadInlineFile(cid, f){
-  const fd = new FormData(); fd.append("file", f);
+  const fd = new FormData(); fd.append("file", f); fd.append("board_id", CUR_BOARD_ID);
   try{
     const r = await fetch("/api/upload",{method:"POST",body:fd});
     const d = await r.json();
@@ -3256,6 +3410,7 @@ const _maskOutsideClose = {
   exportMask: closeExport,
   auditMask: closeAudit,
   confirmMask: cfCancel,
+  promptMask: pfCancel,
 };
 Object.entries(_maskOutsideClose).forEach(([mid, closeFn])=>{
   const mEl = $(mid);
@@ -3404,7 +3559,7 @@ async function copyPreview(){
 function renderAddRow(){
   const body = $("addBody");
   body.innerHTML = "";
-  if(ME.role==="viewer" || !COLS.length) return;
+  if(!canEditNow() || !COLS.length) return;
   const tr = document.createElement("tr");
   tr.className = "add-row";
   let tds = `<td class="col-idx"><span class="idx-badge add-badge">＋</span></td>`;
@@ -3476,7 +3631,7 @@ async function addInlineRecord(){
   const body = collectAddBody();
   if(!Object.values(body).some(Boolean)){ toast("请至少填写一项内容","err"); return; }
   try{
-    const r = await fetch("/api/records",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:body})});
+    const r = await fetch("/api/records",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:body, board_id:CUR_BOARD_ID})});
     const d = await r.json();
     toast(d.msg, d.ok?"ok":"err");
     if(d.ok){
@@ -3493,9 +3648,9 @@ async function saveRecord(){
   try{
     let r, d;
     if(current.id){
-      r = await fetch("/api/records/"+current.id,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:body})});
+      r = await fetch("/api/records/"+current.id,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:body, board_id:CUR_BOARD_ID})});
     }else{
-      r = await fetch("/api/records",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:body})});
+      r = await fetch("/api/records",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:body, board_id:CUR_BOARD_ID})});
     }
     d = await r.json();
     toast(d.msg, d.ok?"ok":"err");
@@ -3530,7 +3685,7 @@ function onSpecialChange(){ specialFilter=$("specialFilter").value; persistState
 async function delRec(id){
   const ok = await uiConfirm("删除记录", "确定删除该条记录？此操作不可恢复。", true);
   if(!ok) return;
-  const r = await fetch("/api/records/"+id,{method:"DELETE"});
+  const r = await fetch("/api/records/"+id+"?board_id="+encodeURIComponent(CUR_BOARD_ID),{method:"DELETE"});
   const d = await r.json();
   toast(d.msg, d.ok?"ok":"err");
   if(d.ok){ selectedIds.delete(id); persistChecked(); loadRecords(); }
@@ -3553,7 +3708,7 @@ async function bulkDelete(){
   if(!ok) return;
   try{
     const r = await fetch("/api/records/bulk-delete",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({ids:[...selectedIds]})});
+      body:JSON.stringify({ids:[...selectedIds], board_id:CUR_BOARD_ID})});
     const d = await r.json();
     toast(d.msg, d.ok?"ok":"err");
     if(d.ok){ selectedIds.clear(); persistChecked(); loadRecords(); }
@@ -3579,6 +3734,31 @@ function _closeConfirm(result){
 function cfOk(){ _closeConfirm(true); }
 function cfCancel(){ _closeConfirm(false); }
 
+// ---------- 通用输入弹窗 ----------
+let _promptResolver=null;
+function uiPrompt(title, message, def=""){
+  return new Promise(resolve=>{
+    _promptResolver=resolve;
+    $("pfTitle").textContent = title || "请输入";
+    $("pfMsg").textContent = message || "";
+    const inp=$("pfInput");
+    inp.value = def || "";
+    $("promptMask").classList.add("show");
+    setTimeout(()=>{ inp.focus(); inp.select(); },60);
+  });
+}
+function _closePrompt(value){
+  $("promptMask").classList.remove("show");
+  if(_promptResolver){ _promptResolver(value); _promptResolver=null; }
+}
+function pfOk(){ const v=($("pfInput").value||"").trim(); _closePrompt(v===""?null:v); }
+function pfCancel(){ _closePrompt(null); }
+const _pfInputEl=$("pfInput");
+if(_pfInputEl) _pfInputEl.addEventListener("keydown", e=>{
+  if(e.key==="Enter"){ e.preventDefault(); pfOk(); }
+  else if(e.key==="Escape"){ e.preventDefault(); pfCancel(); }
+});
+
 async function openAudit(){
   try{
     const r = await fetch("/api/audit-logs?limit=200");
@@ -3596,13 +3776,14 @@ function closeAudit(){ $("auditMask").classList.remove("show"); }
 function applySettingsRole(){
   const isAdmin = ME.role==="admin";
   $("adminUserBlock").style.display = isAdmin ? "" : "none";
+  $("adminGrantBlock").style.display = isAdmin ? "" : "none";
   $("adminBackupBlock").style.display = isAdmin ? "" : "none";
   $("adminBoardBlock").style.display = isAdmin ? "" : "none";
   $("adminHttpsBlock").style.display = isAdmin ? "" : "none";
   $("adminRowDisplayBlock").style.display = isAdmin ? "" : "none";
   document.querySelectorAll("#settingsView .pref-save").forEach(b=>{ b.style.display = isAdmin ? "" : "none"; });
   document.querySelectorAll("#settingsView input,#settingsView select,#settingsView textarea").forEach(el=>{
-    if(el.closest("#adminUserBlock") || el.closest("#adminBackupBlock") || el.closest("#adminBoardBlock") || el.closest("#adminHttpsBlock")) return;
+    if(el.closest("#adminUserBlock") || el.closest("#adminGrantBlock") || el.closest("#adminBackupBlock") || el.closest("#adminBoardBlock") || el.closest("#adminHttpsBlock")) return;
     el.disabled = !isAdmin;
   });
 }
@@ -3615,7 +3796,7 @@ function showView(v){
   $("navSettings").style.display = isList ? "" : "none";
   if(!isList){
     applySettingsRole();
-    if(ME.role==="admin") loadUsers();
+    if(ME.role==="admin"){ loadUsers(); loadGrants(); }
     loadExportSettings();
   }
 }
@@ -3632,6 +3813,7 @@ async function loadUsers(){
     if(!d.ok){ toast(d.msg,"err"); return; }
     USERS = d.users;
     renderUsers();
+    loadGrants();
   }catch(e){ toast("账号加载失败："+e,"err"); }
 }
 
@@ -3651,6 +3833,60 @@ function renderUsers(){
       </div></td>`;
     tb.appendChild(tr);
   });
+}
+
+// ---------- 按数据表授权矩阵 ----------
+let GRANT_USERS = [];
+let GRANT_BOARDS = [];
+let GRANT_MATRIX = {};
+function grantEffective(u, bid){
+  const g = (GRANT_MATRIX[u.id]||{})[bid];
+  if(g) return g;
+  return u.role==="editor" ? "edit" : "read";
+}
+async function loadGrants(){
+  try{
+    const r = await fetch("/api/grants");
+    const d = await r.json();
+    if(!d.ok) return;
+    GRANT_USERS = d.users||[];
+    GRANT_BOARDS = d.boards||[];
+    GRANT_MATRIX = d.grants||{};
+    renderGrants();
+  }catch(e){}
+}
+function renderGrants(){
+  const tb=$("grantTbody"); const headRow=$("grantHeadRow");
+  if(!tb) return;
+  headRow.innerHTML = '<th>账号</th>' + GRANT_BOARDS.map(b=>`<th>${esc(b.name)}</th>`).join("");
+  tb.innerHTML="";
+  GRANT_USERS.forEach(u=>{
+    const isAdm = u.role==="admin";
+    const cells = GRANT_BOARDS.map(b=>{
+      if(isAdm) return `<td><span class="gm-note">可编辑（管理员）</span></td>`;
+      const cur = grantEffective(u, b.id);
+      const opts=[["none","不可见"],["read","只读"],["edit","可编辑"]];
+      const sel=v=>v===cur?"selected":"";
+      return `<td><select data-uid="${u.id}" data-bid="${b.id}">
+        ${opts.map(([v,l])=>`<option value="${v}" ${sel(v)}>${l}</option>`).join("")}
+      </select></td>`;
+    }).join("");
+    const tr=document.createElement("tr");
+    tr.innerHTML=`<td class="gm-user">${esc(u.username)}<div class="gm-sub">${esc(u.display||"")} · ${ROLE_MAP[u.role]||""}</div></td>${cells}`;
+    tb.appendChild(tr);
+  });
+}
+async function saveGrants(){
+  const grants={};
+  document.querySelectorAll("#grantTbody select[data-uid]").forEach(sel=>{
+    const uid=sel.dataset.uid, bid=sel.dataset.bid, perm=sel.value;
+    (grants[uid]=grants[uid]||{})[bid]=perm;
+  });
+  try{
+    const r=await fetch("/api/grants",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({grants})});
+    const d=await r.json(); toast(d.msg,d.ok?"ok":"err");
+    if(d.ok) loadGrants();
+  }catch(e){ toast("保存失败："+e,"err"); }
 }
 
 async function changeRole(uid){
@@ -3762,7 +3998,7 @@ function exportContext(){
     if(f.max!=="") o.max = f.max;
     if(Object.keys(o).length) fmap[c.id] = o;
   });
-  return { kw: ($("fGlobal").value||"").trim(), filters: fmap, sort: sortState.col, dir: sortState.dir, special: specialFilter };
+  return { board_id: CUR_BOARD_ID, kw: ($("fGlobal").value||"").trim(), filters: fmap, sort: sortState.col, dir: sortState.dir, special: specialFilter };
 }
 async function confirmExport(){
   const has = hasSelection();
@@ -3781,7 +4017,7 @@ async function confirmExport(){
   const explicit = has && !allRows;
   const payload = useChecked
     ? {rows: [], cols, filename, checkedIds, ...ctx}
-    : explicit ? {rows, cols, filename} : {rows: [], cols, filename, ...ctx};
+    : explicit ? {rows, cols, filename, board_id: CUR_BOARD_ID} : {rows: [], cols, filename, ...ctx};
   showBusy(pendingExport === "pdf" ? "正在生成 PDF，请稍候…" : "正在导出 Excel，请稍候…");
   try{
     const r = await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},
@@ -4095,6 +4331,7 @@ async function submitImport(){
   const fd = new FormData();
   fd.append("file", importFile);
   fd.append("mode", mode);
+  fd.append("board_id", CUR_BOARD_ID);
   showBusy("正在导入，请稍候…");
   try{
     const r = await fetch("/api/records/import", {method:"POST", body:fd});
@@ -4106,6 +4343,9 @@ async function submitImport(){
     }
   }catch(e){ toast("导入失败："+e,"err"); }
   finally{ hideBusy(); }
+}
+function downloadBadRows(){
+  window.location.href = "/api/import/bad-rows?board_id="+encodeURIComponent(CUR_BOARD_ID);
 }
 
 // ---------- 完整备份 / 一键恢复 ----------
