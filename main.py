@@ -474,6 +474,115 @@ def new_rid():
     return "R" + uuid.uuid4().hex[:12].upper()
 
 
+# ---------- 多数据表（boards）与按表授权 ----------
+PERMS = ("none", "read", "edit")
+
+
+def _ensure_default_board(conn):
+    """保证至少存在一张数据表；旧库 / 旧备份无 boards 记录时补默认表 1。"""
+    cnt = conn.execute("SELECT COUNT(*) c FROM boards").fetchone()["c"]
+    if cnt:
+        return
+    name = (APP_NAME or "验收报告")[:30]
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute("INSERT INTO boards(name,seq,created_at) VALUES(?,?,?)", (name, 1, now))
+
+
+def _list_boards_rows(conn):
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM boards ORDER BY seq ASC, id ASC").fetchall()]
+
+
+def get_board(conn, board_id):
+    return conn.execute("SELECT * FROM boards WHERE id=?", (board_id,)).fetchone()
+
+
+def _user_id_by_name(username):
+    if not username:
+        return None
+    conn = db()
+    try:
+        row = conn.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
+        return row["id"] if row else None
+    finally:
+        conn.close()
+
+
+def get_board_perm(board_id, user=None):
+    """当前用户对某数据表的权限：none / read / edit。
+
+    超级管理员全权（edit、可见全部表）；其余账号优先取显式授权，
+    未配置时按角色回退（编辑员 edit、普通用户 read），兼容旧库。
+    """
+    u = user or current_user()
+    if not u:
+        return "none"
+    if u.get("role") == "admin":
+        return "edit"
+    uid = u.get("id") or _user_id_by_name(u.get("username"))
+    perm = None
+    if uid is not None:
+        conn = db()
+        try:
+            row = conn.execute("SELECT perm FROM grants WHERE user_id=? AND board_id=?",
+                               (uid, board_id)).fetchone()
+            perm = row["perm"] if row else None
+        finally:
+            conn.close()
+    if perm in PERMS:
+        return perm
+    return "edit" if u.get("role") == "editor" else "read"
+
+
+def board_can_edit(board_id):
+    return get_board_perm(board_id) == "edit"
+
+
+def board_can_read(board_id):
+    return get_board_perm(board_id) != "none"
+
+
+def _visible_boards_payload():
+    """当前用户可见的数据表列表：[{id, name, perm}]；无权限（none）的表不下发。"""
+    conn = db()
+    try:
+        boards = _list_boards_rows(conn)
+    finally:
+        conn.close()
+    u = current_user()
+    if not u:
+        return []
+    out = []
+    for b in boards:
+        perm = get_board_perm(b["id"], u)
+        if perm == "none":
+            continue
+        out.append({"id": b["id"], "name": b["name"], "perm": perm})
+    return out
+
+
+def _resolve_board_id():
+    """从 query / JSON body / form 解析数据表 ID；返回 (board_id, None) 或 (None, (resp, status))。"""
+    raw = request.args.get("board_id") or request.args.get("tid") or ""
+    if not raw:
+        body = request.get_json(silent=True) or {}
+        if isinstance(body, dict):
+            raw = body.get("board_id") or body.get("tid") or ""
+    if not raw and request.form:
+        raw = request.form.get("board_id") or request.form.get("tid") or ""
+    try:
+        bid = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None, (jsonify({"ok": False, "msg": "缺少数据表标识"}), 400)
+    conn = db()
+    try:
+        if get_board(conn, bid) is None:
+            return None, (jsonify({"ok": False, "msg": "数据表不存在或已被删除"}), 404)
+    finally:
+        conn.close()
+    return bid, None
+
+
 # ---------- 系统设置 ----------
 EXPORT_DEFAULTS = {
     "auto_row_height": True,
@@ -543,15 +652,29 @@ def _board_name():
     return name
 
 
+def _board_name_by_id(board_id):
+    """某张数据表的名称（导出文件默认命名 / 标签显示用）。"""
+    conn = db()
+    try:
+        row = get_board(conn, board_id)
+    finally:
+        conn.close()
+    name = (row["name"] if row else "").strip() or "统计表"
+    if name.lower() in _BOARD_NAME_JUNK:
+        name = "统计表"
+    return name
+
+
 def _safe_export_name(raw, fallback):
     """清洗导出文件名：去掉非法字符，为空时回退到 fallback。"""
     name = _INVALID_FN.sub("", str(raw or "")).strip()
     return name or fallback
 
 
-def next_seqs(conn, count, position):
+def next_seqs(conn, count, position, board_id):
     """返回 count 条新记录的排序权重 seq，保持导入/新增顺序。"""
-    row = conn.execute("SELECT MIN(seq) mn, MAX(seq) mx FROM records").fetchone()
+    row = conn.execute("SELECT MIN(seq) mn, MAX(seq) mx FROM records WHERE board_id=?",
+                       (board_id,)).fetchone()
     mn, mx = row["mn"], row["mx"]
     if mn is None:  # 空表
         return list(range(count))
@@ -561,42 +684,49 @@ def next_seqs(conn, count, position):
     return [mx + 1 + i for i in range(count)]
 
 
-# ---------- 内存缓存：解析后的记录与按列 facet，写操作后失效 ----------
+# ---------- 内存缓存：按数据表分桶；解析后的记录与按列 facet，写操作后失效 ----------
 _cache_lock = threading.Lock()
-_cache = {"loaded": False, "cols": None, "records": None, "facets": {}}
+_cache = {}  # board_id -> {"loaded":.., "cols":.., "records":.., "facets":{}}
 
 
-def invalidate_cache():
+def _cache_slot(board_id):
+    return _cache.setdefault(board_id, {"loaded": False, "cols": None, "records": None, "facets": {}})
+
+
+def invalidate_cache(board_id=None):
     with _cache_lock:
-        _cache["loaded"] = False
-        _cache["cols"] = None
-        _cache["records"] = None
-        _cache["facets"] = {}
+        if board_id is None:
+            _cache.clear()
+        else:
+            _cache.pop(board_id, None)
 
 
-def _cached_records():
+def _cached_records(board_id):
     """返回 (cols, records)：records 为 row_out 后的全量列表，进程内复用。"""
+    slot = _cache_slot(board_id)
     with _cache_lock:
-        if _cache["loaded"]:
-            return _cache["cols"], _cache["records"]
+        if slot["loaded"]:
+            return slot["cols"], slot["records"]
     conn = db()
     try:
-        rows = conn.execute("SELECT * FROM records ORDER BY seq ASC, id ASC").fetchall()
-        cols = load_columns()
+        rows = conn.execute("SELECT * FROM records WHERE board_id=? ORDER BY seq ASC, id ASC",
+                            (board_id,)).fetchall()
+        cols = load_columns(board_id)
         records = [row_out(r, cols) for r in rows]
     finally:
         conn.close()
     with _cache_lock:
-        _cache["loaded"] = True
-        _cache["cols"] = cols
-        _cache["records"] = records
-        _cache["facets"] = {}
+        slot["loaded"] = True
+        slot["cols"] = cols
+        slot["records"] = records
+        slot["facets"] = {}
     return cols, records
 
 
-def _cached_facet(cid):
-    cols, records = _cached_records()
-    fac = _cache["facets"]
+def _cached_facet(board_id, cid):
+    cols, records = _cached_records(board_id)
+    slot = _cache_slot(board_id)
+    fac = slot["facets"]
     if cid not in fac:
         col = next((c for c in cols if str(c["id"]) == str(cid)), None)
         fac[cid] = facets_for(records, [col])[str(cid)] if col else []
@@ -622,13 +752,20 @@ def init_db():
         role TEXT NOT NULL DEFAULT 'viewer',
         display TEXT DEFAULT ''
     );
+    CREATE TABLE IF NOT EXISTS boards(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        seq INTEGER DEFAULT 0,
+        created_at TEXT
+    );
     CREATE TABLE IF NOT EXISTS columns(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         type TEXT NOT NULL DEFAULT 'text',
         options TEXT DEFAULT '[]',
         sort_order INTEGER DEFAULT 0,
-        created_at TEXT
+        created_at TEXT,
+        board_id INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE IF NOT EXISTS records(
         id TEXT PRIMARY KEY,
@@ -637,7 +774,8 @@ def init_db():
         created_at TEXT,
         updated_at TEXT,
         created_by TEXT DEFAULT '',
-        updated_by TEXT DEFAULT ''
+        updated_by TEXT DEFAULT '',
+        board_id INTEGER NOT NULL DEFAULT 1
     );
     CREATE INDEX IF NOT EXISTS idx_records_created ON records(created_at);
     CREATE INDEX IF NOT EXISTS idx_records_updated ON records(updated_at);
@@ -657,13 +795,27 @@ def init_db():
         row_json TEXT,
         reason TEXT DEFAULT ''
     );
+    CREATE TABLE IF NOT EXISTS grants(
+        user_id INTEGER NOT NULL,
+        board_id INTEGER NOT NULL,
+        perm TEXT NOT NULL DEFAULT 'read',
+        PRIMARY KEY(user_id, board_id)
+    );
     """)
     # 旧库迁移：补充可能缺失的元数据列
+    existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(columns)").fetchall()}
+    if "board_id" not in existing_cols:
+        conn.execute("ALTER TABLE columns ADD COLUMN board_id INTEGER NOT NULL DEFAULT 1")
     existing = {r["name"] for r in conn.execute("PRAGMA table_info(records)").fetchall()}
     for col, ddl in (("created_by", "TEXT DEFAULT ''"), ("updated_by", "TEXT DEFAULT ''"),
-                     ("seq", "INTEGER DEFAULT 0")):
+                     ("seq", "INTEGER DEFAULT 0"), ("board_id", "INTEGER NOT NULL DEFAULT 1")):
         if col not in existing:
             conn.execute(f"ALTER TABLE records ADD COLUMN {col} {ddl}")
+    # 旧库迁移：历史列与记录统一归入默认数据表 1
+    conn.execute("UPDATE columns SET board_id=1 WHERE board_id IS NULL OR board_id=0")
+    conn.execute("UPDATE records SET board_id=1 WHERE board_id IS NULL OR board_id=0")
+    # 保证至少存在一张数据表（旧库 / 旧备份还原后兜底）
+    _ensure_default_board(conn)
     # 旧库迁移后：若 seq 全为 0，按 rowid 顺序回填，保持原展示顺序
     _backfill_seq(conn)
     for u in DEFAULT_USERS:
@@ -746,10 +898,11 @@ def login():
     conn.close()
     if not row or row["password"] != password:
         return jsonify({"ok": False, "msg": "账号或密码错误"})
-    session["user"] = {"username": row["username"], "role": row["role"], "display": row["display"]}
+    session["user"] = {"id": row["id"], "username": row["username"], "role": row["role"], "display": row["display"]}
     ds = get_settings().get("default_sort") or {"col": "", "dir": ""}
     return jsonify({"ok": True, "msg": "登录成功",
-                    "user": {"username": row["username"], "role": row["role"], "display": row["display"]},
+                    "user": {"id": row["id"], "username": row["username"], "role": row["role"], "display": row["display"]},
+                    "boards": _visible_boards_payload(),
                     "board": get_settings()["board"],
                     "default_sort": ds})
 
@@ -765,6 +918,7 @@ def logout():
 def me():
     ds = get_settings().get("default_sort") or {"col": "", "dir": ""}
     return jsonify({"ok": True, "user": session["user"], "can_edit": can_edit(),
+                    "boards": _visible_boards_payload(),
                     "board": get_settings()["board"], "default_sort": ds})
 
 
@@ -806,6 +960,160 @@ def list_users():
     rows = conn.execute("SELECT id,username,role,display FROM users ORDER BY id").fetchall()
     conn.close()
     return jsonify({"ok": True, "users": [dict(r) for r in rows]})
+
+
+# ---------- 数据表（多表）管理 ----------
+@app.route("/api/boards")
+@login_required
+def list_boards_api():
+    """当前用户可见的数据表；超级管理员返回全部数据表。"""
+    if current_user().get("role") == "admin":
+        conn = db()
+        try:
+            boards = _list_boards_rows(conn)
+        finally:
+            conn.close()
+        return jsonify({"ok": True, "boards": [
+            {"id": b["id"], "name": b["name"], "perm": "edit"} for b in boards]})
+    return jsonify({"ok": True, "boards": _visible_boards_payload()})
+
+
+@app.route("/api/boards", methods=["POST"])
+@admin_required
+def create_board():
+    data = request.get_json(force=True) or {}
+    name = (data.get("name") or "").strip()[:30]
+    if not name:
+        return jsonify({"ok": False, "msg": "数据表名称不能为空"}), 400
+    conn = db()
+    try:
+        dup = conn.execute("SELECT id FROM boards WHERE name=?", (name,)).fetchone()
+        if dup:
+            return jsonify({"ok": False, "msg": "已存在同名数据表"}), 400
+        max_seq = conn.execute("SELECT COALESCE(MAX(seq),0) m FROM boards").fetchone()["m"]
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur = conn.execute("INSERT INTO boards(name,seq,created_at) VALUES(?,?,?)",
+                           (name, max_seq + 1, now))
+        conn.commit()
+        bid = cur.lastrowid
+    finally:
+        conn.close()
+    invalidate_cache(bid)
+    log_action("新增数据表", f"#{bid} {name}")
+    return jsonify({"ok": True, "msg": "数据表已新增", "id": bid, "board_id": bid})
+
+
+@app.route("/api/boards/<bid>", methods=["PUT"])
+@admin_required
+def rename_board(bid):
+    conn = db()
+    row = get_board(conn, bid)
+    if not row:
+        conn.close(); return jsonify({"ok": False, "msg": "数据表不存在"}), 404
+    data = request.get_json(force=True) or {}
+    name = (data.get("name") or "").strip()[:30]
+    if not name:
+        conn.close(); return jsonify({"ok": False, "msg": "数据表名称不能为空"}), 400
+    dup = conn.execute("SELECT id FROM boards WHERE name=? AND id<>?", (name, bid)).fetchone()
+    if dup:
+        conn.close(); return jsonify({"ok": False, "msg": "已存在同名数据表"}), 400
+    conn.execute("UPDATE boards SET name=? WHERE id=?", (name, bid))
+    conn.commit(); conn.close()
+    log_action("重命名数据表", f"#{bid} {name}")
+    return jsonify({"ok": True, "msg": "数据表已重命名"})
+
+
+@app.route("/api/boards/<bid>", methods=["DELETE"])
+@admin_required
+def delete_board(bid):
+    conn = db()
+    cnt = conn.execute("SELECT COUNT(*) c FROM boards").fetchone()["c"]
+    if cnt <= 1:
+        conn.close(); return jsonify({"ok": False, "msg": "至少保留一张数据表"}), 400
+    row = get_board(conn, bid)
+    if not row:
+        conn.close(); return jsonify({"ok": False, "msg": "数据表不存在"}), 404
+    pending = set()
+    for r in conn.execute("SELECT data FROM records WHERE board_id=?", (bid,)).fetchall():
+        try:
+            pending |= _att_files_of_record(json.loads(r["data"] or "{}"))
+        except Exception:
+            pass
+    refs = _referenced_att_files(conn)
+    conn.execute("DELETE FROM records WHERE board_id=?", (bid,))
+    conn.execute("DELETE FROM columns WHERE board_id=?", (bid,))
+    conn.execute("DELETE FROM grants WHERE board_id=?", (bid,))
+    conn.execute("DELETE FROM boards WHERE id=?", (bid,))
+    conn.commit(); conn.close()
+    for fn in pending:
+        if fn not in refs:
+            p = os.path.join(UPLOAD_DIR, fn)
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+            except OSError:
+                pass
+    invalidate_cache(bid)
+    log_action("删除数据表", f"#{bid} {row['name']}")
+    return jsonify({"ok": True, "msg": "数据表已删除"})
+
+
+# ---------- 按表授权矩阵 ----------
+@app.route("/api/grants")
+@admin_required
+def list_grants():
+    conn = db()
+    try:
+        users = [dict(r) for r in conn.execute(
+            "SELECT id,username,role,display FROM users ORDER BY id").fetchall()]
+        boards = _list_boards_rows(conn)
+        grants = [dict(r) for r in conn.execute(
+            "SELECT user_id,board_id,perm FROM grants").fetchall()]
+    finally:
+        conn.close()
+    matrix = {}
+    for g in grants:
+        matrix.setdefault(str(g["user_id"]), {})[str(g["board_id"])] = g["perm"]
+    return jsonify({"ok": True, "users": users, "boards": boards, "grants": matrix})
+
+
+@app.route("/api/grants", methods=["PUT"])
+@admin_required
+def save_grants():
+    body = request.get_json(force=True) or {}
+    data = body.get("grants") or {}
+    if not isinstance(data, dict):
+        return jsonify({"ok": False, "msg": "授权数据格式非法"}), 400
+    conn = db()
+    try:
+        user_ids = {r["id"] for r in conn.execute("SELECT id FROM users").fetchall()}
+        board_ids = {r["id"] for r in conn.execute("SELECT id FROM boards").fetchall()}
+        for uid_s, perms in data.items():
+            try:
+                uid = int(uid_s)
+            except (TypeError, ValueError):
+                continue
+            if uid not in user_ids or not isinstance(perms, dict):
+                continue
+            for bid_s, perm in perms.items():
+                try:
+                    bid = int(bid_s)
+                except (TypeError, ValueError):
+                    continue
+                if bid not in board_ids:
+                    continue
+                if perm not in PERMS:
+                    perm = "read"
+                conn.execute(
+                    "INSERT INTO grants(user_id,board_id,perm) VALUES(?,?,?) "
+                    "ON CONFLICT(user_id,board_id) DO UPDATE SET perm=excluded.perm",
+                    (uid, bid, perm))
+        conn.commit()
+    finally:
+        conn.close()
+    invalidate_cache()
+    log_action("更新数据表授权", "", json.dumps(data, ensure_ascii=False)[:300])
+    return jsonify({"ok": True, "msg": "授权已保存"})
 
 
 @app.route("/api/audit-logs")
@@ -898,9 +1206,13 @@ def delete_user(uid):
 
 
 # ---------- 动态列配置 ----------
-def load_columns():
+def load_columns(board_id=None):
     conn = db()
-    rows = conn.execute("SELECT * FROM columns ORDER BY sort_order ASC, id ASC").fetchall()
+    if board_id is None:
+        rows = conn.execute("SELECT * FROM columns ORDER BY sort_order ASC, id ASC").fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM columns WHERE board_id=? ORDER BY sort_order ASC, id ASC",
+                            (board_id,)).fetchall()
     conn.close()
     cols = []
     for r in rows:
@@ -1230,12 +1542,20 @@ def _parse_filters(raw):
 @app.route("/api/columns", methods=["GET"])
 @login_required
 def list_columns():
-    return jsonify({"ok": True, "columns": load_columns()})
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_read(bid):
+        return jsonify({"ok": False, "msg": "无权查看该数据表"}), 403
+    return jsonify({"ok": True, "columns": load_columns(bid), "board_id": bid})
 
 
 @app.route("/api/columns", methods=["POST"])
 @admin_required
 def create_column():
+    bid, err = _resolve_board_id()
+    if err:
+        return err
     data = request.get_json(force=True) or {}
     name = (data.get("name") or "").strip()
     ctype = data.get("type", "text")
@@ -1259,25 +1579,29 @@ def create_column():
         if not opts:
             return jsonify({"ok": False, "msg": "选项类型至少需要一个选项"}), 400
     conn = db()
-    dup = conn.execute("SELECT id FROM columns WHERE name=?", (name,)).fetchone()
+    dup = conn.execute("SELECT id FROM columns WHERE board_id=? AND name=?", (bid, name)).fetchone()
     if dup:
-        conn.close(); return jsonify({"ok": False, "msg": "已存在同名列"}), 400
-    max_order = conn.execute("SELECT COALESCE(MAX(sort_order),0) m FROM columns").fetchone()["m"]
+        conn.close(); return jsonify({"ok": False, "msg": "该数据表已存在同名列"}), 400
+    max_order = conn.execute("SELECT COALESCE(MAX(sort_order),0) m FROM columns WHERE board_id=?",
+                              (bid,)).fetchone()["m"]
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    cur = conn.execute("INSERT INTO columns(name,type,options,sort_order,created_at) VALUES(?,?,?,?,?)",
-                       (name, ctype, json.dumps(opts, ensure_ascii=False), max_order + 1, now))
+    cur = conn.execute("INSERT INTO columns(name,type,options,sort_order,created_at,board_id) VALUES(?,?,?,?,?,?)",
+                       (name, ctype, json.dumps(opts, ensure_ascii=False), max_order + 1, now, bid))
     conn.commit(); conn.close()
-    invalidate_cache()
-    log_action("新增列", f"#{cur.lastrowid} {name}", f"类型 {ctype}")
-    return jsonify({"ok": True, "msg": "列已新增", "id": cur.lastrowid})
+    invalidate_cache(bid)
+    log_action("新增列", f"表{bid} #{cur.lastrowid} {name}", f"类型 {ctype}")
+    return jsonify({"ok": True, "msg": "列已新增", "id": cur.lastrowid, "board_id": bid})
 
 
 @app.route("/api/columns/<cid>", methods=["PUT"])
 @admin_required
 def update_column(cid):
+    bid, err = _resolve_board_id()
+    if err:
+        return err
     data = request.get_json(force=True) or {}
     conn = db()
-    row = conn.execute("SELECT * FROM columns WHERE id=?", (cid,)).fetchone()
+    row = conn.execute("SELECT * FROM columns WHERE id=? AND board_id=?", (cid, bid)).fetchone()
     if not row:
         conn.close(); return jsonify({"ok": False, "msg": "列不存在"}), 404
     name = (data.get("name") or row["name"]).strip()
@@ -1288,9 +1612,10 @@ def update_column(cid):
         conn.close(); return jsonify({"ok": False, "msg": "列名不能超过 20 个字"}), 400
     if ctype not in COL_TYPES:
         conn.close(); return jsonify({"ok": False, "msg": "列类型非法"}), 400
-    dup = conn.execute("SELECT id FROM columns WHERE name=? AND id<>?", (name, cid)).fetchone()
+    dup = conn.execute("SELECT id FROM columns WHERE board_id=? AND name=? AND id<>?",
+                       (bid, name, cid)).fetchone()
     if dup:
-        conn.close(); return jsonify({"ok": False, "msg": "已存在同名列"}), 400
+        conn.close(); return jsonify({"ok": False, "msg": "该数据表已存在同名列"}), 400
     opts = []
     if ctype == "select":
         options = data.get("options") or []
@@ -1303,8 +1628,8 @@ def update_column(cid):
                     conn.close(); return jsonify({"ok": False, "msg": "选项不能超过 30 个字"}), 400
                 opts.append(o)
         if not opts:
-            # 由存量值重建选项
-            existing = conn.execute("SELECT data FROM records").fetchall()
+            # 由存量值重建选项（仅本表记录）
+            existing = conn.execute("SELECT data FROM records WHERE board_id=?", (bid,)).fetchall()
             vals = {}
             for r in existing:
                 try:
@@ -1320,20 +1645,23 @@ def update_column(cid):
     conn.execute("UPDATE columns SET name=?, type=?, options=? WHERE id=?",
                  (name, ctype, json.dumps(opts, ensure_ascii=False), cid))
     conn.commit(); conn.close()
-    invalidate_cache()
-    log_action("更新列", f"#{cid} {name}", f"类型 {ctype}")
+    invalidate_cache(bid)
+    log_action("更新列", f"表{bid} #{cid} {name}", f"类型 {ctype}")
     return jsonify({"ok": True, "msg": "列已更新"})
 
 
 @app.route("/api/columns/<cid>", methods=["DELETE"])
 @admin_required
 def delete_column(cid):
+    bid, err = _resolve_board_id()
+    if err:
+        return err
     conn = db()
-    row = conn.execute("SELECT id FROM columns WHERE id=?", (cid,)).fetchone()
+    row = conn.execute("SELECT id FROM columns WHERE id=? AND board_id=?", (cid, bid)).fetchone()
     if not row:
         conn.close(); return jsonify({"ok": False, "msg": "列不存在"}), 404
-    # 从所有记录的 JSON 中剥离该列的值
-    rows = conn.execute("SELECT id, data FROM records").fetchall()
+    # 仅从本表记录的 JSON 中剥离该列的值
+    rows = conn.execute("SELECT id, data FROM records WHERE board_id=?", (bid,)).fetchall()
     for r in rows:
         try:
             data = json.loads(r["data"] or "{}")
@@ -1344,17 +1672,20 @@ def delete_column(cid):
                      (json.dumps(data, ensure_ascii=False), r["id"]))
     conn.execute("DELETE FROM columns WHERE id=?", (cid,))
     conn.commit(); conn.close()
-    invalidate_cache()
-    log_action("删除列", f"#{cid}")
+    invalidate_cache(bid)
+    log_action("删除列", f"表{bid} #{cid}")
     return jsonify({"ok": True, "msg": "列已删除"})
 
 
 @app.route("/api/columns/<cid>/move", methods=["POST"])
 @admin_required
 def move_column(cid):
+    bid, err = _resolve_board_id()
+    if err:
+        return err
     data = request.get_json(force=True) or {}
     direction = data.get("dir", "up")
-    cols = load_columns()
+    cols = load_columns(bid)
     ids = [str(c["id"]) for c in cols]
     if cid not in ids:
         return jsonify({"ok": False, "msg": "列不存在"}), 404
@@ -1365,51 +1696,57 @@ def move_column(cid):
     ids[i], ids[j] = ids[j], ids[i]
     conn = db()
     for order, cid2 in enumerate(ids, 1):
-        conn.execute("UPDATE columns SET sort_order=? WHERE id=?", (order, cid2))
+        conn.execute("UPDATE columns SET sort_order=? WHERE id=? AND board_id=?", (order, cid2, bid))
     conn.commit(); conn.close()
-    invalidate_cache()
+    invalidate_cache(bid)
     return jsonify({"ok": True, "msg": "列顺序已调整"})
 
 
 @app.route("/api/settings/default-sort", methods=["PUT"])
 @login_required
 def save_default_sort():
-    if not can_edit():
-        return jsonify({"ok": False, "msg": "仅超级管理员和编辑员可保存默认排列方式"}), 403
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_edit(bid):
+        return jsonify({"ok": False, "msg": "无编辑权限，无法保存默认排列方式"}), 403
     body = request.get_json(force=True) or {}
     col = str(body.get("col") or "")
     dirn = body.get("dir") if body.get("dir") in ("asc", "desc") else ""
-    cols = load_columns()
+    cols = load_columns(bid)
     valid = {str(c["id"]): str(c["name"]) for c in cols}
     if col and col not in valid:
         return jsonify({"ok": False, "msg": "排序列无效"}), 400
     if col and not dirn:
         dirn = "asc"
     save_setting("default_sort", {"col": col, "dir": dirn})
-    invalidate_cache()
+    invalidate_cache(bid)
     detail = f"{valid[col]} {dirn}" if col else "取消默认排序"
-    log_action("设置默认排列", "", detail)
+    log_action("设置默认排列", f"表{bid}", detail)
     return jsonify({"ok": True, "msg": "默认排列已保存"})
 
 
 @app.route("/api/columns/order", methods=["PUT"])
 @login_required
 def save_column_order():
-    if not can_edit():
-        return jsonify({"ok": False, "msg": "仅超级管理员和编辑员可保存列顺序"}), 403
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_edit(bid):
+        return jsonify({"ok": False, "msg": "无编辑权限，无法保存列顺序"}), 403
     data = request.get_json(force=True) or {}
     order = data.get("order") or []
-    cols = load_columns()
+    cols = load_columns(bid)
     valid = {str(c["id"]): c["name"] for c in cols}
     ids = [str(x) for x in order if str(x) in valid]
     if len(ids) != len(cols):
         return jsonify({"ok": False, "msg": "列顺序不完整"}), 400
     conn = db()
     for order_no, cid in enumerate(ids, 1):
-        conn.execute("UPDATE columns SET sort_order=? WHERE id=?", (order_no, cid))
+        conn.execute("UPDATE columns SET sort_order=? WHERE id=? AND board_id=?", (order_no, cid, bid))
     conn.commit(); conn.close()
-    invalidate_cache()
-    log_action("调整列顺序", "", " → ".join(valid[i] for i in ids))
+    invalidate_cache(bid)
+    log_action("调整列顺序", f"表{bid}", " → ".join(valid[i] for i in ids))
     return jsonify({"ok": True, "msg": "列顺序已保存"})
 
 
@@ -1449,11 +1786,11 @@ def _dup_key(vals, cols):
     )
 
 
-def _count_duplicates(conn, vals, cols, exclude_id=None):
+def _count_duplicates(conn, vals, cols, board_id, exclude_id=None):
     key = _dup_key(vals, cols)
     if not any(vals.values()):
         return 0
-    rows = conn.execute("SELECT id, data FROM records").fetchall()
+    rows = conn.execute("SELECT id, data FROM records WHERE board_id=?", (board_id,)).fetchall()
     n = 0
     for r in rows:
         if exclude_id and r["id"] == exclude_id:
@@ -1498,8 +1835,17 @@ def _filter_active(fmap):
 @app.route("/api/records")
 @login_required
 def list_records():
-    cols, records = _cached_records()
-    board = get_settings()["board"]
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_read(bid):
+        return jsonify({"ok": False, "msg": "无权查看该数据表"}), 403
+    cols, records = _cached_records(bid)
+    conn = db()
+    board_row = get_board(conn, bid)
+    conn.close()
+    board_name = board_row["name"] if board_row else "统计表"
+    perm = get_board_perm(bid)
 
     kw = (request.args.get("kw") or "").strip()
     fmap = _parse_filters(request.args.get("filters"))
@@ -1542,7 +1888,8 @@ def list_records():
             alive_checked = [str(r["id"]) for r in records if str(r["id"]) in wanted]
     return jsonify({"ok": True, "total": total, "page": page, "pages": pages,
                     "pageSize": page_size, "records": page_rows, "columns": cols,
-                    "board": board, "facets": {}, "stats": stats,
+                    "board_id": bid, "board": {"name": board_name}, "perm": perm,
+                    "facets": {}, "stats": stats,
                     "aliveChecked": alive_checked})
 
 
@@ -1550,7 +1897,12 @@ def list_records():
 @login_required
 def record_facets(cid):
     """按列懒加载筛选候选值（facet），首屏不下发，打开列筛选弹层时再拉取。"""
-    return jsonify({"ok": True, "cid": str(cid), "facets": _cached_facet(cid)})
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_read(bid):
+        return jsonify({"ok": False, "msg": "无权查看该数据表"}), 403
+    return jsonify({"ok": True, "cid": str(cid), "facets": _cached_facet(bid, cid)})
 
 
 @app.route("/api/py")
@@ -1563,9 +1915,12 @@ def record_py():
 @app.route("/api/records", methods=["POST"])
 @login_required
 def create_record():
-    if not can_edit():
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_edit(bid):
         return jsonify({"ok": False, "msg": "无新增权限"}), 403
-    cols = load_columns()
+    cols = load_columns(bid)
     if not cols:
         return jsonify({"ok": False, "msg": "表格尚未配置，请先由超级管理员新增列"}), 400
     data = request.get_json(force=True) or {}
@@ -1577,24 +1932,27 @@ def create_record():
     actor = current_user().get("username", "")
     rid = new_rid()
     conn = db()
-    dup = _count_duplicates(conn, vals, cols)
-    seq = next_seqs(conn, 1, insert_position())[0]
-    conn.execute("INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq) VALUES(?,?,?,?,?,?,?,?)",
-                 (rid, json.dumps(vals, ensure_ascii=False), py, now, now, actor, actor, seq))
+    dup = _count_duplicates(conn, vals, cols, bid)
+    seq = next_seqs(conn, 1, insert_position(), bid)[0]
+    conn.execute("INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                 (rid, json.dumps(vals, ensure_ascii=False), py, now, now, actor, actor, seq, bid))
     conn.commit(); conn.close()
-    invalidate_cache()
-    log_action("新增记录", rid, _record_summary(vals, cols))
+    invalidate_cache(bid)
+    log_action("新增记录", f"表{bid} {rid}", _record_summary(vals, cols))
     return jsonify({"ok": True, "msg": "新增成功", "id": rid, "duplicates": dup})
 
 
 @app.route("/api/records/<rid>", methods=["PUT"])
 @login_required
 def update_record(rid):
-    if not can_edit():
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_edit(bid):
         return jsonify({"ok": False, "msg": "无编辑权限"}), 403
-    cols = load_columns()
+    cols = load_columns(bid)
     conn = db()
-    row = conn.execute("SELECT * FROM records WHERE id=?", (rid,)).fetchone()
+    row = conn.execute("SELECT * FROM records WHERE id=? AND board_id=?", (rid, bid)).fetchone()
     if not row:
         conn.close(); return jsonify({"ok": False, "msg": "记录不存在"}), 404
     data = request.get_json(force=True) or {}
@@ -1604,32 +1962,37 @@ def update_record(rid):
         conn.close(); return jsonify({"ok": False, "msg": str(e)}), 400
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     actor = current_user().get("username", "")
-    dup = _count_duplicates(conn, vals, cols, exclude_id=rid)
+    dup = _count_duplicates(conn, vals, cols, bid, exclude_id=rid)
     conn.execute("UPDATE records SET data=?, _py=?, updated_at=?, updated_by=? WHERE id=?",
                  (json.dumps(vals, ensure_ascii=False), py, now, actor, rid))
     conn.commit(); conn.close()
-    invalidate_cache()
-    log_action("编辑记录", rid, _record_summary(vals, cols))
+    invalidate_cache(bid)
+    log_action("编辑记录", f"表{bid} {rid}", _record_summary(vals, cols))
     return jsonify({"ok": True, "msg": "保存成功", "duplicates": dup})
 
 
 @app.route("/api/records/bulk-delete", methods=["POST"])
 @login_required
 def bulk_delete_records():
-    if not can_edit():
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_edit(bid):
         return jsonify({"ok": False, "msg": "无删除权限"}), 403
     body = request.get_json(force=True) or {}
     ids = body.get("ids") or []
     # 按当前筛选条件跨页删除：后端按检索/筛选/特殊条件解析记录 ID，上限 5000 条
     if body.get("scope") == "filtered":
-        cols = load_columns()
-        matched = _export_rows(body, cols)
+        cols = load_columns(bid)
+        matched = _export_rows(body, cols, bid)
         ids = [str(r["id"]) for r in matched]
     if not isinstance(ids, list) or not ids:
         return jsonify({"ok": False, "msg": "未选择要删除的记录"}), 400
     ids = [str(i) for i in ids][:5000]
     conn = db()
-    found = conn.execute(f"SELECT id, data FROM records WHERE id IN ({','.join('?'*len(ids))})", ids).fetchall()
+    found = conn.execute(
+        f"SELECT id, data FROM records WHERE board_id=? AND id IN ({','.join('?'*len(ids))})",
+        [bid] + ids).fetchall()
     removed = 0
     pending_atts = {}
     for row in found:
@@ -1638,7 +2001,7 @@ def bulk_delete_records():
             pending_atts[row["id"]] = _att_files_of_record(data)
         except Exception:
             pending_atts[row["id"]] = set()
-        conn.execute("DELETE FROM records WHERE id=?", (row["id"],))
+        conn.execute("DELETE FROM records WHERE id=? AND board_id=?", (row["id"], bid))
         removed += 1
     # 仅删除已无任何记录引用的附件；仍被其余记录引用的保留，避免误删共享图片
     refs = _referenced_att_files(conn)
@@ -1652,18 +2015,21 @@ def bulk_delete_records():
                 except OSError:
                     pass
     conn.commit(); conn.close()
-    invalidate_cache()
-    log_action("批量删除", f"{removed} 条", "IDs: " + ",".join(ids[:20]))
+    invalidate_cache(bid)
+    log_action("批量删除", f"表{bid} {removed} 条", "IDs: " + ",".join(ids[:20]))
     return jsonify({"ok": True, "msg": f"已删除 {removed} 条记录", "removed": removed})
 
 
 @app.route("/api/records/<rid>", methods=["DELETE"])
 @login_required
 def delete_record(rid):
-    if not can_edit():
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_edit(bid):
         return jsonify({"ok": False, "msg": "无删除权限"}), 403
     conn = db()
-    row = conn.execute("SELECT id, data FROM records WHERE id=?", (rid,)).fetchone()
+    row = conn.execute("SELECT id, data FROM records WHERE id=? AND board_id=?", (rid, bid)).fetchone()
     if not row:
         conn.close(); return jsonify({"ok": False, "msg": "记录不存在"}), 404
     # 删除记录时清理附件文件：仅删除已无其他记录引用的附件，共享图片不被误删
@@ -1673,7 +2039,7 @@ def delete_record(rid):
         att_files = _att_files_of_record(data)
     except Exception:
         pass
-    conn.execute("DELETE FROM records WHERE id=?", (rid,))
+    conn.execute("DELETE FROM records WHERE id=? AND board_id=?", (rid, bid))
     conn.commit()
     refs = _referenced_att_files(conn)
     for fn in att_files:
@@ -1685,8 +2051,8 @@ def delete_record(rid):
             except OSError:
                 pass
     conn.close()
-    invalidate_cache()
-    log_action("删除记录", rid)
+    invalidate_cache(bid)
+    log_action("删除记录", f"表{bid} {rid}")
     return jsonify({"ok": True, "msg": "已删除"})
 
 
@@ -1694,7 +2060,15 @@ def delete_record(rid):
 @app.route("/api/upload", methods=["POST"])
 @login_required
 def upload_file():
-    if not can_edit():
+    bid_raw = request.form.get("board_id") or request.form.get("tid") or ""
+    if bid_raw:
+        try:
+            bid = int(str(bid_raw).strip())
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "msg": "数据表标识非法"}), 400
+        if not board_can_edit(bid):
+            return jsonify({"ok": False, "msg": "无上传权限"}), 403
+    elif not can_edit():
         return jsonify({"ok": False, "msg": "无上传权限"}), 403
     f = request.files.get("file")
     if not f:
@@ -1770,14 +2144,17 @@ def cleanup_orphans():
 @app.route("/api/columns/<cid>/validate")
 @admin_required
 def validate_column_type(cid):
+    bid, err = _resolve_board_id()
+    if err:
+        return err
     ctype = request.args.get("type", "text")
     if ctype not in COL_TYPES:
         return jsonify({"ok": False, "msg": "类型非法"}), 400
     conn = db()
-    col = conn.execute("SELECT * FROM columns WHERE id=?", (cid,)).fetchone()
+    col = conn.execute("SELECT * FROM columns WHERE id=? AND board_id=?", (cid, bid)).fetchone()
     if not col:
         conn.close(); return jsonify({"ok": False, "msg": "列不存在"}), 404
-    rows = conn.execute("SELECT data FROM records").fetchall()
+    rows = conn.execute("SELECT data FROM records WHERE board_id=?", (bid,)).fetchall()
     conn.close()
     mismatch, samples = 0, []
     for r in rows:
@@ -1833,7 +2210,10 @@ def infer_col_type(values):
 @app.route("/api/records/import", methods=["POST"])
 @login_required
 def import_records():
-    if not can_edit():
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_edit(bid):
         return jsonify({"ok": False, "msg": "无导入权限"}), 403
     f = request.files.get("file")
     mode = request.form.get("mode", "append")
@@ -1867,7 +2247,7 @@ def import_records():
         return jsonify({"ok": False, "msg": "文件中没有可导入的数据行"}), 400
 
     header = [("" if v is None else str(v).strip()) for v in rows[0]]
-    cols = load_columns()
+    cols = load_columns(bid)
     auto_created = False
 
     if not cols:
@@ -1886,11 +2266,11 @@ def import_records():
             if not name:
                 continue
             ctype = infer_col_type(name_to_values[name])
-            conn.execute("INSERT INTO columns(name,type,options,sort_order,created_at) VALUES(?,?,?,?,?)",
-                         (name, ctype, "[]", order, now))
+            conn.execute("INSERT INTO columns(name,type,options,sort_order,created_at,board_id) VALUES(?,?,?,?,?,?)",
+                         (name, ctype, "[]", order, now, bid))
             order += 1
         conn.commit(); conn.close()
-        cols = load_columns()
+        cols = load_columns(bid)
         auto_created = True
 
     name_to_col = {c["name"]: c for c in cols}
@@ -1937,10 +2317,10 @@ def import_records():
         actor = current_user().get("username", "")
         if mode == "replace":
             _snapshot_db("pre-import")
-            conn.execute("DELETE FROM records")
+            conn.execute("DELETE FROM records WHERE board_id=?", (bid,))
             existing_keys = set()
         else:
-            old = conn.execute("SELECT data FROM records").fetchall()
+            old = conn.execute("SELECT data FROM records WHERE board_id=?", (bid,)).fetchall()
             existing_keys = set()
             for r in old:
                 try:
@@ -1970,15 +2350,15 @@ def import_records():
                 continue
             py = py_blob(cleaned, cols)
             accepted.append((cleaned, py, key))
-        seqs = next_seqs(conn, len(accepted), insert_position())
+        seqs = next_seqs(conn, len(accepted), insert_position(), bid)
         for cleaned, py, key in accepted:
             seq = seqs[added]
             rid = new_rid()
             inserted = False
             for _attempt in range(3):
                 try:
-                    conn.execute("INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq) VALUES(?,?,?,?,?,?,?,?)",
-                                 (rid, json.dumps(cleaned, ensure_ascii=False), py, now, now, actor, actor, seq))
+                    conn.execute("INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                                 (rid, json.dumps(cleaned, ensure_ascii=False), py, now, now, actor, actor, seq, bid))
                     inserted = True
                     break
                 except sqlite3.IntegrityError:
@@ -2004,8 +2384,8 @@ def import_records():
         raise
     finally:
         conn.close()
-    invalidate_cache()
-    log_action("导入记录", f"新增 {added} / 跳过 {skipped} / 错误 {bad}", mode)
+    invalidate_cache(bid)
+    log_action("导入记录", f"表{bid} 新增 {added} / 跳过 {skipped} / 错误 {bad}", mode)
     msg = f"导入完成：新增 {added} 条，去重跳过 {skipped} 条"
     if auto_created:
         msg += f"，已按表头自动创建 {len(cols)} 列"
@@ -2018,12 +2398,15 @@ def import_records():
 @app.route("/api/import/bad-rows")
 @login_required
 def download_bad_rows():
+    bid, err = _resolve_board_id()
+    if err:
+        return err
     conn = db()
     rows = conn.execute("SELECT row_json, reason FROM import_bad ORDER BY id").fetchall()
     conn.close()
     if not rows:
         return jsonify({"ok": False, "msg": "暂无可导出的错误行"}), 400
-    cols = load_columns()
+    cols = load_columns(bid)
     wb = Workbook(); ws = wb.active; ws.title = "导入错误行"
     ws.append([c["name"] for c in cols] + ["错误原因"])
     for r in rows:
@@ -2056,12 +2439,13 @@ def _row_to_name_map(rec, cols):
     return out
 
 
-def _export_rows(body, cols):
+def _export_rows(body, cols, board_id=None):
     """导出取数：前端显式传入 rows 时优先；否则按当前检索/筛选/排序条件从库内取全量（不受分页限制）。"""
     rows_in = body.get("rows") or []
     if rows_in:
         return rows_in
-    _cols, records = _cached_records()
+    _cols, records = _cached_records(board_id) if board_id else _cached_records()
+
     kw = (body.get("kw") or "").strip()
     fraw = body.get("filters")
     if isinstance(fraw, dict):
@@ -2123,9 +2507,14 @@ def _save_embedded_image(data, ext_hint=""):
 @app.route("/api/export.xlsx", methods=["POST"])
 @login_required
 def export_excel():
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_read(bid):
+        return jsonify({"ok": False, "msg": "无权导出该数据表"}), 403
     body = request.get_json(force=True) or {}
-    cols = load_columns()
-    rows_in = _export_rows(body, cols)
+    cols = load_columns(bid)
+    rows_in = _export_rows(body, cols, bid)
     req_cols = body.get("cols") or []
     name_by_id = {str(c["id"]): c["name"] for c in cols}
     if req_cols:
@@ -2143,7 +2532,7 @@ def export_excel():
     wrap_text = bool(st.get("wrap_text", True))
     auto_height = bool(st.get("auto_row_height", True))
 
-    board = _board_name()
+    board = _board_name_by_id(bid)
     sheet_title = _INVALID_FN.sub("", board)[:31] or "统计表"
     wb = Workbook(); ws = wb.active; ws.title = sheet_title
     ws.append(picked)
@@ -2278,11 +2667,16 @@ def _finalize_pdf(data, title):
 @app.route("/api/export.pdf", methods=["POST"])
 @login_required
 def export_pdf():
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_read(bid):
+        return jsonify({"ok": False, "msg": "无权导出该数据表"}), 403
     body = request.get_json(force=True) or {}
     req_cols = body.get("cols") or []
     settings = get_settings()
-    cols = load_columns()
-    rows_in = _export_rows(body, cols)
+    cols = load_columns(bid)
+    rows_in = _export_rows(body, cols, bid)
     name_by_id = {str(c["id"]): c["name"] for c in cols}
     if req_cols:
         picked = [name_by_id[c] for c in req_cols if c in name_by_id]
@@ -2304,7 +2698,7 @@ def export_pdf():
                                      image_path=wm_img)
     pdf_bytes = _finalize_pdf(pdf_bytes, title)
     buf = io.BytesIO(); buf.write(pdf_bytes); buf.seek(0)
-    fname = _safe_export_name(body.get("filename"), _board_name())
+    fname = _safe_export_name(body.get("filename"), _board_name_by_id(bid))
     return send_file(buf, as_attachment=True, download_name=fname + ".pdf",
                      mimetype="application/pdf")
 
@@ -2647,6 +3041,8 @@ def restore_backup():
                 sp = os.path.join(up_dir, fn)
                 if os.path.isfile(sp):
                     shutil.copy2(sp, os.path.join(UPLOAD_DIR, fn))
+        # 旧备份迁移兜底：补建数据表/授权表与归属列，兜底默认表（幂等）
+        init_db()
         conn = db()
         _backfill_seq(conn)
         # 还原后不沿用旧备份里保存的列排序偏好，回到默认录入顺序（seq）
@@ -2674,11 +3070,15 @@ def clear_all_data():
     try:
         conn.execute("DELETE FROM records")
         conn.execute("DELETE FROM columns")
+        conn.execute("DELETE FROM grants")
+        conn.execute("DELETE FROM boards")
         conn.execute("DELETE FROM users")
         for u in DEFAULT_USERS:
             conn.execute(
                 "INSERT INTO users(username,password,role,display) VALUES(?,?,?,?)",
                 (u["username"], u["password"], u["role"], u["display"]))
+        # 重建一张默认数据表，保证清库后仍有可用表
+        _ensure_default_board(conn)
         # 业务设置恢复默认；保留数据存储路径配置
         for key in SETTING_DEFAULTS:
             if key == "storage":
