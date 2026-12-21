@@ -2895,10 +2895,22 @@ document.addEventListener("keydown", e=>{
     e.preventDefault(); moveAnchor(e.key); return;
   }
   if(e.key==="Escape"){
-    if($("auditMask").classList.contains("show")){ closeAudit(); return; }
-    if($("pendingMask").classList.contains("show")){ closePending(); return; }
+    // 阻塞式确认/输入对话框优先响应 Esc
     if($("promptMask").classList.contains("show")){ pfCancel(); return; }
     if($("confirmMask").classList.contains("show")){ cfCancel(); return; }
+    // 预览灯箱
+    if($("previewMask").classList.contains("show")){ closePreview(); return; }
+    if($("auditMask").classList.contains("show")){ closeAudit(); return; }
+    if($("pendingMask").classList.contains("show")){ closePending(); return; }
+    if($("editMask").classList.contains("show")){ closeEdit(); return; }
+    if($("detailMask").classList.contains("show")){ closeDetail(); return; }
+    if($("colMask").classList.contains("show")){ closeColumnModal(); return; }
+    if($("colmMask").classList.contains("show")){ closeColumnsModal(); return; }
+    if($("pwdMask").classList.contains("show")){ closePwd(); return; }
+    if($("userMask").classList.contains("show")){ closeUserModal(); return; }
+    if($("importMask").classList.contains("show")){ closeImport(); return; }
+    if($("exportMask").classList.contains("show")){ closeExport(); return; }
+    if($("clearMask").classList.contains("show")){ closeClearAll(); return; }
     closePop();
   }
 });
