@@ -4,9 +4,9 @@
 
 ## 目录结构
 
-- `main.py` — Flask 后端：账号鉴权、多数据表（boards）、按表授权（none / read / edit）、动态列配置、通用记录、类型校验、筛选 facet、导入导出、备份还原。
+- `main.py` — Flask 后端：账号鉴权、多数据表（boards）、按表授权（none / read / edit）、动态列配置、通用记录、类型校验、筛选 facet、待导出集合有序取数、导入导出、备份还原。
 - `pdf_report.py` — 通用表头 PDF 渲染（按列类型估算列宽，内置中文字体）。
-- `templates/index.html` — 单页前端：多表标签栏、数据表新建 / 改名 / 删除、按表授权矩阵、动态列表头、待填行、类型化筛选 / 编辑、权限显隐。
+- `templates/index.html` — 单页前端：多表标签栏、数据表新建 / 改名 / 删除、按表授权矩阵、待导出清单（按板隔离、按记录 ID 去重、按加入先后排序）、动态列表头、待填行、类型化筛选 / 编辑、权限显隐。
 - `requirements.txt` — Python 依赖清单（Flask / openpyxl / pypinyin）。
 - `Dockerfile` — 镜像构建脚本（基于已发布的上一版镜像覆盖源码，依赖已离线内置）。
 - `tools/` — 本地种子导出与冒烟测试脚本（`seed_export.py`、`smoke_test.py`）。
@@ -18,6 +18,7 @@
 
 - 运行期数据落在容器卷 `/app/data`（对应 NAS 上的应用持久化目录），包含 SQLite 库 `oa.db`；源码仓库不含运行期数据。
 - 一个应用内可创建多张互相独立的数据表，每张表的列配置、记录与授权各自隔离。
+- 待导出集合按数据表分别保存在浏览器本地：勾选记录后点「加入待导出」，自动按记录 ID 去重，先加入的排在前；在待导出清单中可单条移除或清空，导出 Excel / PDF 时按加入先后一次性导出当前表内的待导出记录；导出后集合保留。
 - 内置账号：`admin`（超级管理员，建表 / 列 / 账号 / 按表授权 / 备份）、`editor`（编辑员）、`viewer`（只读）；超级管理员对所有数据表默认可编辑。
 - 按表权限分三档：**不可见**（标签栏不出现）、**只读**、**可编辑**；未单独配置时按账号角色回退（编辑员可编辑、普通用户只读）。
 - 列、记录、导出格式、水印等配置均持久化在 `/app/data`，升级与重装（选择保留数据）不会丢失。
@@ -27,8 +28,8 @@
 离线环境下基础镜像与 pip 依赖已预置。若需在有网环境自行重建：
 
 ```bash
-docker build -t performance-oa:2.0.3 .
-docker save performance-oa:2.0.3 | gzip > performance-oa.tar.gz
+docker build -t performance-oa:2.0.4 .
+docker save performance-oa:2.0.4 | gzip > performance-oa.tar.gz
 ```
 
 将生成的 `performance-oa.tar.gz` 放回部署包工程的 `image/` 目录后重新打包即可。
