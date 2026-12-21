@@ -181,12 +181,16 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .bk-row .bk-item.bk-check input{width:auto;flex:none}
 .bk-check label{flex:1 1 auto;white-space:nowrap;margin:0}
 .bk-history{margin-top:6px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
-.bk-history .bk-h-row{display:flex;gap:10px;align-items:center;padding:8px 12px;font-size:12.5px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.bk-history .bk-h-row{display:flex;gap:8px 10px;align-items:center;padding:8px 12px;font-size:12.5px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .bk-history .bk-h-row:last-child{border-bottom:none}
+.bk-history .bk-h-row > span{white-space:nowrap}
 .bk-history .bk-h-ok{color:var(--primary-2)}
 .bk-history .bk-h-err{color:#e11d48}
 .bk-history .bk-h-empty{color:var(--muted);padding:10px 12px;font-size:12.5px}
-.bk-history .bk-h-msg{color:var(--muted)}
+.bk-history .bk-h-msg{color:var(--muted);flex-basis:100%;white-space:normal;overflow-wrap:anywhere}
+@media (max-width:900px){
+  .bk-history .bk-h-row{gap:6px 8px;padding:7px 10px}
+}
 @media (max-width:1280px){.settings-grid{column-count:2}.setting-card .cw-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:900px){.settings-grid{column-count:1}.setting-card .cw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
@@ -4615,7 +4619,7 @@ async function runBackup(target){
     const r = await fetch("/api/backups/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({target})});
     const d = await r.json();
     toast(d.msg, d.ok ? "ok" : "err");
-    if(d.ok) loadBackupPolicy();
+    loadBackupPolicy();
   }catch(e){ toast("备份失败："+e,"err"); }
   finally{ hideBusy(); }
 }
