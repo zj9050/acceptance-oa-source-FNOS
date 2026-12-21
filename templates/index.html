@@ -694,15 +694,6 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
   <div id="settingsView" style="display:none">
     <div class="wrap">
       <div class="settings-grid">
-      <div class="setting-card" id="adminBoardBlock">
-        <div class="section-title">工作台名称</div>
-        <div class="hint">显示在页面顶部与导出报表标题中，仅超级管理员可修改。</div>
-        <div class="filter-actions">
-          <div class="field" style="margin:0;flex:1"><input id="setBoardName" placeholder="例如 业绩统计表、设备领用登记"></div>
-          <button class="btn sm" onclick="saveBoard()">保存名称</button>
-        </div>
-      </div>
-
       <div class="setting-card" id="adminHttpsBlock">
         <div class="section-title">HTTPS 安全访问（图片复制到剪贴板）</div>
         <div class="hint">浏览器仅在 HTTPS 安全环境下开放「图片直接复制到剪贴板」能力；HTTP 局域网访问时，图片复制只能退化为复制文件名。启用 HTTPS 后由内网根证书自动签发访问证书；首次在本机或局域网其他电脑访问前，请先下载并导入下方根证书（放入「受信任的根证书颁发机构」），导入后浏览器即不再提示证书不安全。</div>
@@ -1121,7 +1112,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         <div>· 全部列配置（表头与字段类型）</div>
         <div>· 全部上传的附件与水印图片</div>
         <div>· 自定义新增的账号；账号恢复为内置默认（admin 初始密码 password；editor / viewer 初始密码 ABab12..）</div>
-        <div>· 导出格式、PDF 版式、水印、工作台名称等业务设置</div>
+        <div>· 导出格式、PDF 版式、水印等业务设置</div>
       </div>
       <div class="hint" style="margin:12px 0 0">不会删除应用本身，也不会改动数据存储目录位置。建议先「一键导出备份」。</div>
       <span class="chk-inline" style="margin-top:14px;display:flex;align-items:center;gap:8px">
@@ -3874,12 +3865,11 @@ function applySettingsRole(){
   $("adminUserBlock").style.display = isAdmin ? "" : "none";
   $("adminGrantBlock").style.display = isAdmin ? "" : "none";
   $("adminBackupBlock").style.display = isAdmin ? "" : "none";
-  $("adminBoardBlock").style.display = isAdmin ? "" : "none";
   $("adminHttpsBlock").style.display = isAdmin ? "" : "none";
   $("adminRowDisplayBlock").style.display = isAdmin ? "" : "none";
   document.querySelectorAll("#settingsView .pref-save").forEach(b=>{ b.style.display = isAdmin ? "" : "none"; });
   document.querySelectorAll("#settingsView input,#settingsView select,#settingsView textarea").forEach(el=>{
-    if(el.closest("#adminUserBlock") || el.closest("#adminGrantBlock") || el.closest("#adminBackupBlock") || el.closest("#adminBoardBlock") || el.closest("#adminHttpsBlock")) return;
+    if(el.closest("#adminUserBlock") || el.closest("#adminGrantBlock") || el.closest("#adminBackupBlock") || el.closest("#adminHttpsBlock")) return;
     el.disabled = !isAdmin;
   });
 }
@@ -4214,7 +4204,6 @@ function fillSettingsForm(){
     $("setPdfFontSize").value = pdfLayout.font_size || 12;
     $("setPdfAlign").value = pdfLayout.align || "left";
   }
-  $("setBoardName").value = BOARD.name || "";
   if(httpsSettings){
     $("setHttpsEnabled").checked = !!httpsSettings.enabled;
   }
@@ -4234,16 +4223,6 @@ function fillSettingsForm(){
   $("httpsState").textContent = secure ? "当前访问：HTTPS 安全连接" : "当前访问：HTTP 非安全连接";
   syncAllCsLabels();
   refreshWmPreview();
-}
-async function saveBoard(){
-  const name = $("setBoardName").value.trim();
-  if(!name){ toast("项目名称不能为空","err"); return; }
-  try{
-    const r = await fetch("/api/board",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({name})});
-    const d = await r.json();
-    toast(d.msg, d.ok?"ok":"err");
-    if(d.ok){ BOARD.name = name; $("brandName").textContent = name; document.title = name; }
-  }catch(e){ toast("保存失败："+e,"err"); }
 }
 function downloadCaRoot(){
   const a = document.createElement("a");
