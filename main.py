@@ -562,6 +562,35 @@ def _visible_boards_payload():
     return out
 
 
+def _last_board_id(uid):
+    """读取用户最近使用的数据表 id；无记录返回 None。"""
+    if uid is None:
+        return None
+    conn = db()
+    try:
+        row = conn.execute("SELECT last_board_id FROM users WHERE id=?", (uid,)).fetchone()
+        return row["last_board_id"] if row else None
+    finally:
+        conn.close()
+
+
+def _visible_board(board_id):
+    """在当前用户可见列表中查找某表，返回可见 dict；不可见返回 None。"""
+    for b in _visible_boards_payload():
+        if b["id"] == board_id:
+            return b
+    return None
+
+
+def _safe_last_board():
+    """当前用户记忆的最近表 id，且仍在可见列表内；否则返回 None。"""
+    u = current_user()
+    last = _last_board_id(u.get("id"))
+    if last is not None and _visible_board(last):
+        return last
+    return None
+
+
 def _resolve_board_id():
     """从 query / JSON body / form 解析数据表 ID；返回 (board_id, None) 或 (None, (resp, status))。"""
     raw = request.args.get("board_id") or request.args.get("tid") or ""
@@ -807,6 +836,10 @@ def init_db():
                      ("seq", "INTEGER DEFAULT 0"), ("board_id", "INTEGER NOT NULL DEFAULT 1")):
         if col not in existing:
             conn.execute(f"ALTER TABLE records ADD COLUMN {col} {ddl}")
+    # 旧库迁移：users 表补充最近使用的数据表记忆列
+    u_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+    if "last_board_id" not in u_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN last_board_id INTEGER DEFAULT NULL")
     # 旧库迁移：历史列与记录统一归入默认数据表 1
     conn.execute("UPDATE columns SET board_id=1 WHERE board_id IS NULL OR board_id=0")
     conn.execute("UPDATE records SET board_id=1 WHERE board_id IS NULL OR board_id=0")
@@ -900,6 +933,7 @@ def login():
                     "user": {"id": row["id"], "username": row["username"], "role": row["role"], "display": row["display"]},
                     "boards": _visible_boards_payload(),
                     "board": get_settings()["board"],
+                    "last_board_id": _safe_last_board(),
                     "default_sort": ds})
 
 
@@ -915,7 +949,30 @@ def me():
     ds = get_settings().get("default_sort") or {"col": "", "dir": ""}
     return jsonify({"ok": True, "user": session["user"], "can_edit": can_edit(),
                     "boards": _visible_boards_payload(),
-                    "board": get_settings()["board"], "default_sort": ds})
+                    "board": get_settings()["board"],
+                    "last_board_id": _safe_last_board(),
+                    "default_sort": ds})
+
+
+@app.route("/api/boards/active", methods=["POST"])
+@login_required
+def save_active_board():
+    """记录当前用户最近使用的数据表（切表 / 退出时上报）。"""
+    body = request.get_json(silent=True) or {}
+    try:
+        bid = int(body.get("board_id"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "msg": "参数错误"}), 400
+    if not _visible_board(bid):
+        return jsonify({"ok": False, "msg": "无权访问该数据表"}), 403
+    uid = current_user().get("id")
+    conn = db()
+    try:
+        conn.execute("UPDATE users SET last_board_id=? WHERE id=?", (bid, uid))
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"ok": True})
 
 
 @app.route("/api/restart", methods=["POST"])
