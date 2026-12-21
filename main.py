@@ -591,6 +591,22 @@ def _safe_last_board():
     return None
 
 
+def _current_board_payload():
+    """返回当前用户最近使用表的 {name}；取不到时回退默认工作台名。
+    多表架构下表名不再存为全局设置，避免历史残留的 settings.board 覆盖当前标题。"""
+    bid = _safe_last_board()
+    if bid is None:
+        return dict(BOARD_DEFAULTS)
+    conn = db()
+    try:
+        row = get_board(conn, bid)
+    finally:
+        conn.close()
+    if row:
+        return {"name": row["name"]}
+    return dict(BOARD_DEFAULTS)
+
+
 def _resolve_board_id():
     """从 query / JSON body / form 解析数据表 ID；返回 (board_id, None) 或 (None, (resp, status))。"""
     raw = request.args.get("board_id") or request.args.get("tid") or ""
@@ -932,7 +948,7 @@ def login():
     return jsonify({"ok": True, "msg": "登录成功",
                     "user": {"id": row["id"], "username": row["username"], "role": row["role"], "display": row["display"]},
                     "boards": _visible_boards_payload(),
-                    "board": get_settings()["board"],
+                    "board": _current_board_payload(),
                     "last_board_id": _safe_last_board(),
                     "default_sort": ds})
 
@@ -949,7 +965,7 @@ def me():
     ds = get_settings().get("default_sort") or {"col": "", "dir": ""}
     return jsonify({"ok": True, "user": session["user"], "can_edit": can_edit(),
                     "boards": _visible_boards_payload(),
-                    "board": get_settings()["board"],
+                    "board": _current_board_payload(),
                     "last_board_id": _safe_last_board(),
                     "default_sort": ds})
 
