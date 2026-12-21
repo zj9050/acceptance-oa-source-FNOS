@@ -2440,11 +2440,16 @@ def _row_to_name_map(rec, cols):
 
 
 def _export_rows(body, cols, board_id=None):
-    """导出取数：前端显式传入 rows 时优先；否则按当前检索/筛选/排序条件从库内取全量（不受分页限制）。"""
+    """导出取数：前端显式传入 rows 时优先；其次按待导出 pendingIds 有序取数；否则按当前检索/筛选/排序条件从库内取全量（不受分页限制）。"""
     rows_in = body.get("rows") or []
     if rows_in:
         return rows_in
     _cols, records = _cached_records(board_id) if board_id else _cached_records()
+
+    pending = body.get("pendingIds") or []
+    if pending:
+        by_id = {str(r["id"]): r for r in records}
+        return [by_id[str(pid)] for pid in pending if str(pid) in by_id]
 
     kw = (body.get("kw") or "").strip()
     fraw = body.get("filters")
