@@ -307,12 +307,7 @@ def build_pdf(rows, wm_settings=None, title="", cols=None, col_types=None, layou
         tw = draw.textlength(title, font=f_title)
         draw.text(((page_w - tw) / 2, 30), title, font=f_title, fill="#111827")
 
-    prepared = []
     probe = ImageDraw.Draw(_blank_page(page_w, page_h))
-    for rec in rows:
-        lines = [_wrap(rec.get(h, ""), f_body, col_w[i] - 16, probe)
-                 for i, h in enumerate(headers)]
-        prepared.append({"rec": rec, "lines": lines})
 
     # 可用绘制区：顶部留标题+表头，底部留页码与下边距，任何内容不得进入该区域
     footer_reserve = 34
@@ -350,8 +345,9 @@ def build_pdf(rows, wm_settings=None, title="", cols=None, col_types=None, layou
     # 单页最多容纳的正文行数（超高行跨页续排用）
     max_lines_per_page = max(1, int((usable_h - pad * 2) / line_h))
 
-    for p in prepared:
-        lines = p["lines"]
+    for rec in rows:
+        lines = [_wrap(rec.get(h, ""), f_body, col_w[i] - 16, probe)
+                 for i, h in enumerate(headers)]
         rh = row_height(lines)
         if rh <= usable_h:
             # 整行可放入：当前页放不下就整体移到下一页，绝不跨页截断
