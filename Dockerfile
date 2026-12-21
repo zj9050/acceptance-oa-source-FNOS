@@ -1,5 +1,5 @@
 # 离线部署：基于已发布的上一版镜像（内置 Flask 3.0.3 / openpyxl 3.1.5 / vendor 与字体），覆盖源码后重新打包
-FROM ghcr.io/zj9050/performance-oa:2.0.2
+FROM ghcr.io/zj9050/performance-oa:2.0.3
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
