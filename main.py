@@ -1255,6 +1255,7 @@ def delete_user(uid):
         admin_cnt = conn.execute("SELECT COUNT(*) c FROM users WHERE role='admin'").fetchone()["c"]
         if admin_cnt <= 1:
             conn.close(); return jsonify({"ok": False, "msg": "至少保留一个超级管理员"}), 400
+    conn.execute("DELETE FROM grants WHERE user_id=?", (uid,))
     conn.execute("DELETE FROM users WHERE id=?", (uid,))
     conn.commit(); conn.close()
     log_action("删除账号", row["username"])
@@ -2137,6 +2138,12 @@ def serve_file(fname):
     path = os.path.join(UPLOAD_DIR, fn)
     if not fn or not os.path.isfile(path):
         return jsonify({"ok": False, "msg": "文件不存在"}), 404
+    # 校验当前用户对该附件所属数据表的可见权限，避免越权直链下载
+    owner = _file_owner_board(fn)
+    if owner is None:
+        return jsonify({"ok": False, "msg": "文件不存在"}), 404
+    if not board_can_read(owner):
+        return jsonify({"ok": False, "msg": "无权查看该附件"}), 403
     mime, _ = mimetypes.guess_type(fn)
     ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
     if ext in MIME_MAP:
@@ -2161,6 +2168,24 @@ def _referenced_files():
                 refs.add(att["file"])
     conn.close()
     return refs
+
+
+def _file_owner_board(fname):
+    """根据附件文件名反查其所属数据表 id；未被任何记录引用时返回 None。"""
+    conn = db()
+    try:
+        for r in conn.execute("SELECT board_id, data FROM records").fetchall():
+            try:
+                d = json.loads(r["data"] or "{}")
+            except Exception:
+                continue
+            for raw in d.values():
+                for att in parse_file_list(raw):
+                    if att["file"] == fname:
+                        return r["board_id"]
+    finally:
+        conn.close()
+    return None
 
 
 @app.route("/api/maintenance/orphans", methods=["POST"])
@@ -3089,9 +3114,28 @@ def backups_run():
                 info.pop("zip", None)
             return jsonify({"ok": True, "msg": "云备份完成", "info": info})
         if target == "both":
-            run_local_backup(force=True)
-            run_cloud_backup(force=True)
-            return jsonify({"ok": True, "msg": "本地与云备份均已执行"})
+            local_ok, local_msg, cloud_ok, cloud_msg = True, "", True, ""
+            local_info = None
+            try:
+                local_info = run_local_backup(force=True)
+            except Exception as e:
+                local_ok, local_msg = False, str(e)
+            try:
+                cloud_res = run_cloud_backup(force=True)
+                if isinstance(cloud_res, dict) and cloud_res.get("ok") is False:
+                    cloud_ok, cloud_msg = False, cloud_res.get("msg", "云端备份失败")
+            except Exception as e:
+                cloud_ok, cloud_msg = False, str(e)
+            if isinstance(local_info, dict):
+                local_info.pop("zip", None)
+            if local_ok and cloud_ok:
+                return jsonify({"ok": True, "msg": "本地与云备份均已完成",
+                                "info": local_info, "local": True, "cloud": True})
+            parts = []
+            parts.append("本地备份完成" if local_ok else "本地备份失败：" + local_msg)
+            parts.append("云备份完成" if cloud_ok else "云端失败：" + cloud_msg)
+            return jsonify({"ok": False, "msg": "；".join(parts),
+                            "info": local_info, "local": local_ok, "cloud": cloud_ok})
         return jsonify({"ok": False, "msg": "未知目标"}), 400
     except Exception as e:
         return jsonify({"ok": False, "msg": f"备份失败：{e}"}), 500
@@ -3199,13 +3243,33 @@ def restore_backup():
             shutil.copytree(UPLOAD_DIR, os.path.join(safety, "uploads"), dirs_exist_ok=True)
 
         _replace_db_file(new_db)
+        # 读取备份包清单，区分全量 / 增量
+        manifest = {}
+        mpath = os.path.join(extracted, "manifest.json")
+        if os.path.isfile(mpath):
+            try:
+                with open(mpath, encoding="utf-8") as mh:
+                    manifest = json.loads(mh.read())
+            except Exception:
+                manifest = {}
+        incr = manifest.get("kind") in ("incr", "incremental")
         up_dir = os.path.join(extracted, "uploads")
-        if os.path.isdir(up_dir):
-            os.makedirs(UPLOAD_DIR, exist_ok=True)
-            for fn in os.listdir(up_dir):
-                sp = os.path.join(up_dir, fn)
-                if os.path.isfile(sp):
-                    shutil.copy2(sp, os.path.join(UPLOAD_DIR, fn))
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        if incr:
+            # 增量包仅含上次备份后新增/改动的附件，在现有附件基础上叠加
+            if os.path.isdir(up_dir):
+                for fn in os.listdir(up_dir):
+                    sp = os.path.join(up_dir, fn)
+                    if os.path.isfile(sp):
+                        shutil.copy2(sp, os.path.join(UPLOAD_DIR, fn))
+        else:
+            # 全量包先清空旧附件再整体覆盖，避免已删除 / 替换的附件残留
+            _clear_uploads()
+            if os.path.isdir(up_dir):
+                for fn in os.listdir(up_dir):
+                    sp = os.path.join(up_dir, fn)
+                    if os.path.isfile(sp):
+                        shutil.copy2(sp, os.path.join(UPLOAD_DIR, fn))
         # 旧备份迁移兜底：补建数据表/授权表与归属列，兜底默认表（幂等）
         init_db()
         conn = db()
@@ -3217,7 +3281,10 @@ def restore_backup():
         conn.close()
         invalidate_cache()
         log_action("恢复备份", f"{n} 条记录")
-        return jsonify({"ok": True, "msg": f"恢复完成，共 {n} 条记录（旧数据已留存到安全目录）", "records": n})
+        msg = f"恢复完成，共 {n} 条记录（旧数据已留存到安全目录）"
+        if incr:
+            msg += "；本次为增量备份叠加恢复，若在全新环境还原，历史附件可能不完整，建议配合基准全量包"
+        return jsonify({"ok": True, "msg": msg, "records": n, "incremental": incr})
     except zipfile.BadZipFile:
         return jsonify({"ok": False, "msg": "文件不是有效的 zip 备份包"}), 400
     except Exception as e:
@@ -3249,6 +3316,8 @@ def clear_all_data():
             if key == "storage":
                 continue
             conn.execute("DELETE FROM settings WHERE key=?", (key,))
+        # 备份历史不属于默认设置，清库后一并清除，避免残留指向已删数据的记录
+        conn.execute("DELETE FROM settings WHERE key='backup_history'")
         conn.commit()
     except Exception as e:
         try:
@@ -3261,14 +3330,7 @@ def clear_all_data():
     invalidate_cache()
     log_action("清除全部数据")
     # 清空上传的附件 / 水印图片
-    if os.path.isdir(UPLOAD_DIR):
-        for fn in os.listdir(UPLOAD_DIR):
-            p = os.path.join(UPLOAD_DIR, fn)
-            try:
-                if os.path.isfile(p):
-                    os.remove(p)
-            except OSError:
-                pass
+    _clear_uploads()
     return jsonify({"ok": True, "msg": "已清除全部数据"})
 
 
@@ -3297,6 +3359,18 @@ def _attach_fingerprints():
                 st = os.stat(p)
                 out[fn] = {"size": st.st_size, "mtime": round(st.st_mtime, 3)}
     return out
+
+
+def _clear_uploads():
+    """清空附件目录内的全部文件（不删除目录本身）。"""
+    if os.path.isdir(UPLOAD_DIR):
+        for fn in os.listdir(UPLOAD_DIR):
+            p = os.path.join(UPLOAD_DIR, fn)
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+            except OSError:
+                pass
 
 
 def _load_backup_manifest():
