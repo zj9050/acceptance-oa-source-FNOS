@@ -965,7 +965,10 @@ def save_active_board():
         return jsonify({"ok": False, "msg": "参数错误"}), 400
     if not _visible_board(bid):
         return jsonify({"ok": False, "msg": "无权访问该数据表"}), 403
-    uid = current_user().get("id")
+    u = current_user()
+    uid = u.get("id")
+    if uid is None:
+        uid = _user_id_by_name(u.get("username"))
     conn = db()
     try:
         conn.execute("UPDATE users SET last_board_id=? WHERE id=?", (bid, uid))
