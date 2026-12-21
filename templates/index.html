@@ -190,6 +190,12 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .chk-inline input{accent-color:var(--primary);cursor:pointer;flex:none}
 .checked-stat{color:var(--primary);font-size:12.5px;display:inline-flex;align-items:center;gap:6px}
 .checked-stat a{color:var(--primary-2);cursor:pointer;text-decoration:underline}
+.pending-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--primary);color:#fff;font-size:11.5px;font-weight:600}
+.pending-list{margin-top:10px;display:flex;flex-direction:column;gap:6px;max-height:380px;overflow-y:auto}
+.pending-item{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line-soft);border-radius:6px;background:#fff}
+.pending-idx{flex:none;width:22px;height:22px;border-radius:50%;background:var(--primary-soft);color:var(--primary);font-size:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
+.pending-snap{flex:1;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pending-empty{color:var(--muted-2);font-size:13px;text-align:center;padding:26px 0}
 #specialFilter{height:38px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:13px;color:var(--text)}
 @media print{
   .topbar,.filter-bar,.sidebar,#backTop,.col-act,.row-act,#btnCols,#btnBulkDel,#btnAudit,#btnImport,#btnNew,#printBtn,.add-row{display:none !important}
@@ -644,6 +650,8 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
           <button class="btn ghost" onclick="resetFilter()">重置筛选</button>
           <button class="btn ghost" onclick="openExport('excel')">导出 Excel</button>
           <button class="btn ghost" onclick="openExport('pdf')">导出 PDF</button>
+          <button class="btn ghost" id="btnPendingAdd" onclick="addCheckedToPending()">加入待导出</button>
+          <button class="btn ghost" id="btnPendingList" onclick="openPending()">待导出清单 <span id="pendingCount" class="pending-badge" style="display:none"></span></button>
           <button class="btn ghost" id="btnImport" onclick="openImport()">导入 Excel</button>
           <button class="btn" id="btnNew" onclick="openNew()">新增记录</button>
           <button class="btn ghost" id="btnCols" onclick="openColumnsModal()">列管理</button>
@@ -1183,7 +1191,8 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
     <div class="modal-body">
       <div class="field">
         <label>导出范围</label>
-        <div class="filter-actions" style="margin-top:0">
+        <div class="filter-actions" style="margin-top:0;flex-wrap:wrap;gap:10px">
+          <span class="chk-inline"><input type="radio" name="expScope" id="expScopePending" value="pending"> 待导出清单（<span id="expPendingCount">0</span> 条）</span>
           <span class="chk-inline"><input type="radio" name="expScope" id="expScopeChecked" value="checked"> 勾选的记录</span>
           <span class="chk-inline"><input type="radio" name="expScope" id="expScopeFiltered" value="filtered" checked> 当前筛选结果（全部页）</span>
         </div>
@@ -1196,6 +1205,22 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
     <div class="modal-foot">
       <button class="btn ghost" onclick="closeExport()">取消</button>
       <button class="btn" id="exportConfirm" onclick="confirmExport()">导出</button>
+    </div>
+  </div>
+</div>
+
+<!-- 待导出清单弹窗 -->
+<div class="mask" id="pendingMask">
+  <div class="modal" style="width:560px">
+    <div class="modal-head"><h3>待导出清单</h3><button class="close-x" onclick="closePending()">×</button></div>
+    <div class="modal-body">
+      <div class="hint">按加入先后排序；重复加入的记录已自动跳过。导出范围为当前数据表。</div>
+      <div class="pending-list" id="pendingBody"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" onclick="clearPending()">清空待导出</button>
+      <button class="btn ghost" onclick="closePending()">关闭</button>
+      <button class="btn" id="pendingGoExport" onclick="closePending();openExport(pendingExport||'excel')">导出文件</button>
     </div>
   </div>
 </div>
@@ -1346,6 +1371,7 @@ let STATS = {}, SERVER_FACETS = {};
 let facetLoaded = {};      // 各列 facet 是否已从服务端懒加载
 let facetPending = {};     // 各列进行中的 fetch Promise，防重复并发
 let selectedIds = new Set();   // 跨页勾选的记录 id（用于批量删除/导出）
+let pendingList = [];          // 待导出记录：[{id, snap}]，按加入先后排序，本地按表持久化、去重
 let specialFilter = "";       // 快捷定位：empty / num_bad / date_bad / ""
 let _stateRestored = false;   // 视图状态是否已在首屏恢复过
 
@@ -1666,6 +1692,8 @@ async function loadRecords(){
       selectedIds = new Set([...selectedIds].filter(id=>alive.has(String(id))));
       if(selectedIds.size!==before) persistChecked();
     }
+    restorePending();
+    refreshPendingBar();
     renderEmptyState();
     renderAddRow();
     await loadColWidths();
@@ -2000,6 +2028,16 @@ function restoreChecked(){
   catch(e){ selectedIds=new Set(); }
 }
 function clearCheckedPersist(){ try{ localStorage.removeItem(checkedKey()); }catch(e){} }
+// ---------- 待导出集合（按账号 + 工作台 + 数据表隔离，本地持久化） ----------
+function pendingKey(){ return "oa_pending_" + _stateTag() + "_" + (CUR_BOARD_ID||"na"); }
+function persistPending(){ try{ localStorage.setItem(pendingKey(), JSON.stringify(pendingList)); }catch(e){} }
+function restorePending(){
+  try{
+    const arr = JSON.parse(localStorage.getItem(pendingKey())||"[]");
+    pendingList = Array.isArray(arr) ? arr.map(p=>({id:String(p.id), snap:(p.snap||"")})) : [];
+  }catch(e){ pendingList = []; }
+}
+function pendingIdSet(){ return new Set(pendingList.map(p=>String(p.id))); }
 function isHidden(id){ return hiddenCols.has(String(id)); }
 function hideCol(id){
   hiddenCols.add(String(id)); persistHidden(); closeCtxMenu(); render(); renderAddRow();
@@ -2759,6 +2797,7 @@ document.addEventListener("keydown", e=>{
   }
   if(e.key==="Escape"){
     if($("auditMask").classList.contains("show")){ closeAudit(); return; }
+    if($("pendingMask").classList.contains("show")){ closePending(); return; }
     if($("promptMask").classList.contains("show")){ pfCancel(); return; }
     if($("confirmMask").classList.contains("show")){ cfCancel(); return; }
     closePop();
@@ -3408,6 +3447,7 @@ const _maskOutsideClose = {
   userMask: closeUserModal,
   importMask: closeImport,
   exportMask: closeExport,
+  pendingMask: closePending,
   auditMask: closeAudit,
   confirmMask: cfCancel,
   promptMask: pfCancel,
@@ -3675,6 +3715,62 @@ function updateCheckedStat(){
   }else{ el.style.display="none"; el.innerHTML=""; }
 }
 function clearChecked(){ selectedIds.clear(); persistChecked(); render(); }
+
+// ---------- 待导出集合 ----------
+function pendingSnap(rec){
+  for(const c of COLS){
+    if(c.type==="file") continue;
+    const t=(rec.v&&rec.v[c.id])||"";
+    if(String(t).trim()) return String(t).trim().slice(0,30);
+  }
+  return "（空记录）";
+}
+function addCheckedToPending(){
+  if(!selectedIds.size){ toast("请先勾选要加入待导出的记录","warn"); return; }
+  const exist = pendingIdSet();
+  const recMap = {}; ALL.forEach(r=>recMap[String(r.id)]=r);
+  const added = []; let dup = 0;
+  selectedIds.forEach(id=>{
+    const k = String(id);
+    if(exist.has(k)){ dup++; return; }
+    const rec = recMap[k];
+    added.push({id:k, snap: rec ? pendingSnap(rec) : "（记录）"});
+    exist.add(k);
+  });
+  if(added.length){ pendingList = pendingList.concat(added); persistPending(); }
+  refreshPendingBar();
+  const msg = `已加入 ${added.length} 条待导出` + (dup?`，重复 ${dup} 条已跳过`:"") + `；待导出共 ${pendingList.length} 条`;
+  toast(msg, added.length ? "ok" : "warn");
+}
+function openPending(){ renderPending(); $("pendingMask").classList.add("show"); }
+function closePending(){ $("pendingMask").classList.remove("show"); }
+function renderPending(){
+  const body = $("pendingBody"); if(!body) return;
+  if(!pendingList.length){
+    body.innerHTML = '<div class="pending-empty">暂无待导出记录，勾选记录后点「加入待导出」</div>';
+  }else{
+    body.innerHTML = pendingList.map((p,i)=>`
+      <div class="pending-item">
+        <span class="pending-idx">${i+1}</span>
+        <span class="pending-snap" title="${esc(p.snap)}">${esc(p.snap)||"（记录）"}</span>
+        <button class="btn ghost sm" onclick="removePending('${p.id}')">移除</button>
+      </div>`).join("");
+  }
+  refreshPendingBar();
+}
+function removePending(id){
+  pendingList = pendingList.filter(p=>String(p.id)!==String(id));
+  persistPending(); renderPending();
+}
+function clearPending(){
+  if(!pendingList.length){ toast("待导出已为空","warn"); return; }
+  pendingList = []; persistPending(); renderPending();
+}
+function refreshPendingBar(){
+  const badge = $("pendingCount"); if(!badge) return;
+  if(pendingList.length){ badge.style.display="inline-flex"; badge.textContent=pendingList.length; }
+  else{ badge.style.display="none"; badge.textContent=""; }
+}
 function toggleHeadCheck(el){
   const ids = viewRows.map(r=>r.id);
   if(el.checked){ ids.forEach(id=>selectedIds.add(id)); }
@@ -3977,10 +4073,14 @@ async function delUser(uid){
 let pendingExport = "excel";
 function openExport(fmt){
   pendingExport = fmt; $("exportName").value = BOARD.name || "统计表";
+  const hasPending = pendingList.length > 0;
   const hasChecked = selectedIds.size > 0;
+  $("expPendingCount").textContent = pendingList.length;
+  $("expScopePending").disabled = !hasPending;
   $("expScopeChecked").disabled = !hasChecked;
-  $("expScopeChecked").checked = hasChecked;
-  $("expScopeFiltered").checked = !hasChecked;
+  $("expScopePending").checked = hasPending;
+  $("expScopeChecked").checked = !hasPending && hasChecked;
+  $("expScopeFiltered").checked = !hasPending && !hasChecked;
   $("exportMask").classList.add("show");
 }
 function closeExport(){ $("exportMask").classList.remove("show"); }
@@ -4006,18 +4106,24 @@ async function confirmExport(){
   const rows = picked.rows, cols = picked.cols, allRows = !!picked.allRows;
   const checkedIds = [...selectedIds];
   const checked = checkedIds.length;
-  if(!checked && has && !allRows && !rows.length){ toast("所选区域没有可导出的记录","warn"); return; }
-  if(!checked && !has && !viewRows.length){ toast("当前没有可导出的记录","warn"); return; }
+  const pendingIds = pendingList.map(p=>String(p.id));
+  const usePending = $("expScopePending").checked && pendingIds.length>0;
+  if(!usePending){
+    if(!checked && has && !allRows && !rows.length){ toast("所选区域没有可导出的记录","warn"); return; }
+    if(!checked && !has && !viewRows.length){ toast("当前没有可导出的记录","warn"); return; }
+  }
   const filename = ($("exportName").value || "").trim() || BOARD.name || "统计表";
   const endpoint = pendingExport === "pdf" ? "/api/export.pdf" : "/api/export.xlsx";
   const ext = pendingExport === "pdf" ? "pdf" : "xlsx";
   const ctx = exportContext();
-  // 勾选复选框的行优先导出；整列/整表选择（覆盖当前页全部行）：行范围由后端按筛选条件取所有页，仅保留所选列；局部选区仍按显式行导出
+  // 待导出清单优先；其次勾选复选框的行；整列/整表选择由后端按筛选条件取所有页；局部选区按显式行导出
   const useChecked = $("expScopeChecked").checked && checkedIds.length>0;
   const explicit = has && !allRows;
-  const payload = useChecked
-    ? {rows: [], cols, filename, checkedIds, ...ctx}
-    : explicit ? {rows, cols, filename, board_id: CUR_BOARD_ID} : {rows: [], cols, filename, ...ctx};
+  const payload = usePending
+    ? {rows: [], cols, filename, pendingIds, board_id: CUR_BOARD_ID}
+    : useChecked
+      ? {rows: [], cols, filename, checkedIds, ...ctx}
+      : explicit ? {rows, cols, filename, board_id: CUR_BOARD_ID} : {rows: [], cols, filename, ...ctx};
   showBusy(pendingExport === "pdf" ? "正在生成 PDF，请稍候…" : "正在导出 Excel，请稍候…");
   try{
     const r = await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},
@@ -4029,7 +4135,8 @@ async function confirmExport(){
     a.download = filename + "." + ext;
     document.body.appendChild(a); a.click(); a.remove();
     closeExport();
-    const msg = useChecked ? `已导出勾选的 ${checkedIds.length} 条记录`
+    const msg = usePending ? `已导出待导出的 ${pendingIds.length} 条记录`
+      : useChecked ? `已导出勾选的 ${checkedIds.length} 条记录`
       : explicit ? `已导出选中的 ${rows.length} 行、${cols.length} 列`
       : (has && allRows ? `已导出当前筛选下的全部记录（所选 ${cols.length} 列）` : "已导出当前筛选下的全部记录");
     toast(msg,"ok");
@@ -4386,7 +4493,7 @@ async function restoreBackup(input){
     const d = await r.json();
     toast(d.msg, d.ok?"ok":"err");
     if(d.ok){
-      try{ localStorage.removeItem(stateKey()); localStorage.removeItem(checkedKey()); }catch(e){}
+      try{ localStorage.removeItem(stateKey()); localStorage.removeItem(checkedKey()); localStorage.removeItem(pendingKey()); }catch(e){}
       setTimeout(()=>location.reload(), 1200);
     }
   }catch(e){ toast("导入失败："+e,"err"); }
@@ -4410,7 +4517,7 @@ async function submitClearAll(){
     toast(d.msg, d.ok?"ok":"err");
     if(d.ok){
       // 清空数据后清除本地残留的视图状态与勾选记忆，避免重载后旧筛选/旧勾选被恢复
-      try{ localStorage.removeItem(stateKey()); localStorage.removeItem(checkedKey()); }catch(e){}
+      try{ localStorage.removeItem(stateKey()); localStorage.removeItem(checkedKey()); localStorage.removeItem(pendingKey()); }catch(e){}
       setTimeout(()=>location.reload(), 1000);
     }
     else{ btn.disabled = false; hideBusy(); }
