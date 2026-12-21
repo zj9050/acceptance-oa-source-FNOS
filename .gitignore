@@ -1,0 +1,23 @@
+# 私钥与证书敏感件（严禁入库）
+tls-ca/ca.key
+*.key
+
+# 运行期 / 种子数据
+data/
+*.db
+*.sqlite
+records.json
+
+# 第三方离线依赖与字体二进制（随镜像/部署包提供）
+vendor/
+fonts/
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# 备份文件
+*.bak
+*.orig
