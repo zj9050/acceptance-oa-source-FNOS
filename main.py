@@ -5,6 +5,7 @@
 原有账号分级、设置、导入导出、备份恢复等能力保持不变。
 """
 import os, io, json, uuid, datetime, re, zipfile, shutil, tempfile, sys, math, mimetypes, subprocess, threading, zlib, time, socket
+import urllib.request, urllib.parse, urllib.error, base64, hashlib
 from functools import wraps
 import sqlite3
 
@@ -617,6 +618,9 @@ SETTING_DEFAULTS = {
     "row_display": {"max_lines": 0, "h_align": "left", "v_align": "center", "indent": 0},
     "detail_layout": {"mode": "column"},
     "extra_sans": {"hosts": ""},
+    "local_backup": {"enabled": True, "mode": "full", "dir": "", "keep": 10, "time": "02:00"},
+    "cloud_backup": {"enabled": False, "provider": "webdav", "dir": "oa-backup", "keep": 14,
+                     "webdav": {"url": "", "username": "", "password": ""}},
 }
 
 
@@ -2932,6 +2936,123 @@ def save_settings_api():
     return jsonify({"ok": True, "msg": "设置已保存"})
 
 
+# ---------- 备份策略：本地 / 云 ----------
+@app.route("/api/backups", methods=["GET"])
+@admin_required
+def backups_get():
+    s = get_settings()
+    local = dict(s.get("local_backup", {}))
+    cloud = dict(s.get("cloud_backup", {}))
+    w = cloud.get("webdav", {}) or {}
+    cloud["webdav"] = {"url": w.get("url", ""), "username": w.get("username", ""),
+                        "password": "***" if w.get("password") else "",
+                        "has_pwd": bool(w.get("password"))}
+    return jsonify({"ok": True, "local": local, "cloud": cloud,
+                    "providers": _CLOUD_PROVIDERS,
+                    "history": _load_backup_history()})
+
+
+@app.route("/api/backups", methods=["PUT"])
+@admin_required
+def backups_put():
+    body = request.get_json(silent=True) or {}
+
+    local = body.get("local_backup")
+    if isinstance(local, dict):
+        m = dict(SETTING_DEFAULTS["local_backup"])
+        m["enabled"] = bool(local.get("enabled", m["enabled"]))
+        mode = local.get("mode", m["mode"])
+        m["mode"] = mode if mode in ("full", "incremental") else "full"
+        m["dir"] = str(local.get("dir", "")).strip()[:200]
+        try:
+            m["keep"] = int(local.get("keep", m["keep"]))
+        except (TypeError, ValueError):
+            m["keep"] = 10
+        m["keep"] = max(1, min(100, m["keep"]))
+        tm = str(local.get("time", "02:00"))
+        m["time"] = tm if re.match(r"^\d{2}:\d{2}$", tm) else "02:00"
+        d = _resolve_backup_dir(m["dir"])
+        try:
+            os.makedirs(d, exist_ok=True)
+            tf = os.path.join(d, ".write-test")
+            with open(tf, "w", encoding="utf-8") as fh:
+                fh.write("ok")
+            os.remove(tf)
+        except Exception as e:
+            return jsonify({"ok": False, "msg": f"本地备份目录不可写：{e}"}), 400
+        save_setting("local_backup", m)
+
+    cloud = body.get("cloud_backup")
+    if isinstance(cloud, dict):
+        m = dict(SETTING_DEFAULTS["cloud_backup"])
+        m["enabled"] = bool(cloud.get("enabled", m["enabled"]))
+        provider = cloud.get("provider", "webdav")
+        m["provider"] = provider if provider in _CLOUD_PROVIDERS else "webdav"
+        m["dir"] = str(cloud.get("dir", "")).strip()[:120] or "oa-backup"
+        try:
+            m["keep"] = int(cloud.get("keep", m["keep"]))
+        except (TypeError, ValueError):
+            m["keep"] = 14
+        m["keep"] = max(1, min(100, m["keep"]))
+        cw = cloud.get("webdav", {}) or {}
+        wm = dict(m.get("webdav", {}))
+        wm["url"] = str(cw.get("url", "")).strip()[:300]
+        wm["username"] = str(cw.get("username", "")).strip()[:100]
+        pwd = str(cw.get("password", ""))
+        if pwd and pwd != "***":
+            wm["password"] = pwd
+        elif pwd == "***":
+            old = get_settings().get("cloud_backup", {}).get("webdav", {})
+            wm["password"] = old.get("password", "")
+        m["webdav"] = wm
+        save_setting("cloud_backup", m)
+
+    return jsonify({"ok": True, "msg": "备份设置已保存"})
+
+
+@app.route("/api/backups/run", methods=["POST"])
+@admin_required
+def backups_run():
+    body = request.get_json(silent=True) or {}
+    target = body.get("target", "local")
+    try:
+        if target == "local":
+            info = run_local_backup(force=True)
+            if isinstance(info, dict):
+                info.pop("zip", None)
+            return jsonify({"ok": True, "msg": "本地备份完成", "info": info})
+        if target == "cloud":
+            info = run_cloud_backup(force=True)
+            if isinstance(info, dict) and info.get("ok") is False:
+                return jsonify(info), 400
+            if isinstance(info, dict):
+                info.pop("zip", None)
+            return jsonify({"ok": True, "msg": "云备份完成", "info": info})
+        if target == "both":
+            run_local_backup(force=True)
+            run_cloud_backup(force=True)
+            return jsonify({"ok": True, "msg": "本地与云备份均已执行"})
+        return jsonify({"ok": False, "msg": "未知目标"}), 400
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"备份失败：{e}"}), 500
+
+
+@app.route("/api/backups/cloud/test", methods=["POST"])
+@admin_required
+def backups_cloud_test():
+    body = request.get_json(silent=True) or {}
+    cloud = body.get("cloud_backup") or get_settings().get("cloud_backup", {})
+    old = get_settings().get("cloud_backup", {})
+    w = cloud.get("webdav", {}) or {}
+    if not w.get("password"):
+        w["password"] = old.get("webdav", {}).get("password", "")
+    cloud["webdav"] = w
+    provider = cloud.get("provider", "webdav")
+    if provider != "webdav":
+        return jsonify({"ok": False, "msg": f"{_CLOUD_PROVIDERS.get(provider, provider)}暂未接入"})
+    return jsonify(_webdav_test(cloud))
+
+
 # ---------- 一键备份 / 一键恢复 ----------
 @app.route("/api/backup.zip")
 @admin_required
@@ -3096,45 +3217,291 @@ def index():
     return render_template("index.html")
 
 
-AUTO_BACKUP_DIR = os.path.join(DATA_DIR, "auto-backup")
-AUTO_BACKUP_KEEP = 10
+# ---------- 备份引擎：本地 + 云存储（WebDAV 完整，其余平台预留） ----------
+BACKUP_MANIFEST = os.path.join(DATA_DIR, "backup-manifest.json")
+_CLOUD_PROVIDERS = {
+    "webdav": "WebDAV（自建 NAS / 坚果云等）",
+    "aliyun": "阿里云盘（需开放平台凭证）",
+    "baidu": "百度网盘（需开放平台凭证）",
+    "onedrive": "OneDrive（需微软 Graph 凭证）",
+}
 
 
-def make_auto_backup():
-    """打包数据库与上传附件到本地备份目录，仅保留最近 N 份。"""
-    os.makedirs(AUTO_BACKUP_DIR, exist_ok=True)
+def _attach_fingerprints():
+    """扫描附件目录，返回 {文件名: {size, mtime}} 作为增量比对指纹。"""
+    out = {}
+    if os.path.isdir(UPLOAD_DIR):
+        for fn in os.listdir(UPLOAD_DIR):
+            p = os.path.join(UPLOAD_DIR, fn)
+            if os.path.isfile(p):
+                st = os.stat(p)
+                out[fn] = {"size": st.st_size, "mtime": round(st.st_mtime, 3)}
+    return out
+
+
+def _load_backup_manifest():
+    try:
+        with open(BACKUP_MANIFEST, encoding="utf-8") as fh:
+            obj = json.loads(fh.read())
+        if isinstance(obj, dict) and isinstance(obj.get("files"), dict):
+            return obj
+    except Exception:
+        pass
+    return {"files": {}}
+
+
+def _save_backup_manifest(man):
+    with open(BACKUP_MANIFEST, "w", encoding="utf-8") as fh:
+        json.dump(man, fh, ensure_ascii=False, indent=2)
+
+
+def _resolve_backup_dir(raw):
+    """本地备份目录：空 -> 数据目录/auto-backup；相对路径拼到数据目录；绝对路径直接使用。"""
+    raw = (raw or "").strip()
+    if not raw:
+        return os.path.join(DATA_DIR, "auto-backup")
+    if os.path.isabs(raw):
+        return os.path.normpath(raw)
+    return os.path.normpath(os.path.join(DATA_DIR, raw))
+
+
+def build_backup_package(mode):
+    """打包库快照 + 附件。mode: full / incremental。
+
+    数据库始终做一致性全量快照；full 携带全部附件，incremental 仅带
+    上次备份后新增 / 改动的附件。返回 (zip_path, info)。
+    """
+    man = _load_backup_manifest()
+    prev = man.get("files", {})
+    fps = _attach_fingerprints()
+    if mode == "incremental":
+        changed = {fn: f for fn, f in fps.items() if prev.get(fn) != f}
+    else:
+        changed = fps
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    zp = os.path.join(AUTO_BACKUP_DIR, f"backup-{ts}.zip")
+    kind = "full" if mode == "full" else "incr"
+    tmp = tempfile.mkdtemp(prefix="oa_backup_")
+    zp = os.path.join(tmp, f"{kind}-{ts}.zip")
+    conn = db()
+    try:
+        rec_n = conn.execute("SELECT COUNT(*) c FROM records").fetchone()["c"]
+        user_n = conn.execute("SELECT COUNT(*) c FROM users").fetchone()["c"]
+        col_n = conn.execute("SELECT COUNT(*) c FROM columns").fetchone()["c"]
+    finally:
+        conn.close()
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
-        if os.path.isfile(DB_PATH):
-            snap_fd, snap_path = tempfile.mkstemp(suffix=".db")
-            os.close(snap_fd)
-            try:
-                _db_snapshot_to_file(snap_path)
-                z.write(snap_path, "oa.db")
-            finally:
-                os.remove(snap_path)
-        if os.path.isdir(UPLOAD_DIR):
-            for fn in os.listdir(UPLOAD_DIR):
-                p = os.path.join(UPLOAD_DIR, fn)
-                if os.path.isfile(p):
-                    z.write(p, "uploads/" + fn)
-    olds = sorted(f for f in os.listdir(AUTO_BACKUP_DIR) if f.startswith("backup-"))
-    for f in olds[:max(0, len(olds) - AUTO_BACKUP_KEEP)]:
+        snap_fd, snap_path = tempfile.mkstemp(suffix=".db")
+        os.close(snap_fd)
         try:
-            os.remove(os.path.join(AUTO_BACKUP_DIR, f))
+            _db_snapshot_to_file(snap_path)
+            z.write(snap_path, "oa.db")
+        finally:
+            os.remove(snap_path)
+        for fn in sorted(changed):
+            z.write(os.path.join(UPLOAD_DIR, fn), "uploads/" + fn)
+        manifest = {
+            "app": "generic-oa", "version": 3, "kind": kind,
+            "exported_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "records": rec_n, "users": user_n, "columns": col_n,
+            "files": sorted(changed.keys()),
+        }
+        z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    info = {"ts": ts, "kind": kind, "records": rec_n, "users": user_n,
+            "columns": col_n, "attachments": len(changed),
+            "size": os.path.getsize(zp), "zip": zp}
+    man["files"] = fps
+    man["last_" + kind + "_at"] = manifest["exported_at"]
+    _save_backup_manifest(man)
+    return zp, info
+
+
+def _prune_local(dir_path, keep):
+    if keep <= 0 or not os.path.isdir(dir_path):
+        return
+    files = sorted(f for f in os.listdir(dir_path) if f.endswith(".zip"))
+    for f in files[:max(0, len(files) - keep)]:
+        try:
+            os.remove(os.path.join(dir_path, f))
         except OSError:
             pass
+
+
+def _load_backup_history():
+    conn = db()
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key='backup_history'").fetchone()
+    finally:
+        conn.close()
+    if row and row["value"]:
+        try:
+            v = json.loads(row["value"])
+            if isinstance(v, list):
+                return v
+        except Exception:
+            pass
+    return []
+
+
+def _record_backup(target, info, ok=True, msg=""):
+    hist = _load_backup_history()
+    hist.insert(0, {"time": info.get("ts"), "target": target, "kind": info.get("kind"),
+                    "records": info.get("records"), "attachments": info.get("attachments"),
+                    "size": info.get("size"), "ok": ok, "msg": msg})
+    save_setting("backup_history", hist[:30])
+
+
+def run_local_backup(force=False):
+    cfg = get_settings().get("local_backup", {})
+    if not force and not cfg.get("enabled", True):
+        return None
+    mode = cfg.get("mode") if cfg.get("mode") in ("full", "incremental") else "full"
+    dir_path = _resolve_backup_dir(cfg.get("dir", ""))
+    os.makedirs(dir_path, exist_ok=True)
+    zp, info = build_backup_package(mode)
+    try:
+        dest = os.path.join(dir_path, os.path.basename(zp))
+        shutil.move(zp, dest)
+        keep = int(cfg.get("keep", 10) or 10)
+        _prune_local(dir_path, keep)
+        _record_backup("local", info, True, dest)
+        return info
+    finally:
+        shutil.rmtree(os.path.dirname(zp), ignore_errors=True)
+
+
+# ---------- 云存储：WebDAV ----------
+def _webdav_abs(cfg_webdav, sub=""):
+    base = str(cfg_webdav.get("url", "")).strip().rstrip("/")
+    if sub:
+        base = base + "/" + sub.strip("/")
+    return base
+
+
+def _webdav_req(cfg_webdav, method, url, body=None, extra_headers=None):
+    req = urllib.request.Request(url, data=body, method=method)
+    auth = base64.b64encode(
+        f"{cfg_webdav.get('username', '')}:{cfg_webdav.get('password', '')}".encode()).decode()
+    req.add_header("Authorization", "Basic " + auth)
+    if extra_headers:
+        for k, v in extra_headers.items():
+            req.add_header(k, v)
+    return urllib.request.urlopen(req, timeout=30)
+
+
+def _webdav_list_names(cfg_cloud):
+    w = cfg_cloud.get("webdav", {})
+    url = _webdav_abs(w, cfg_cloud.get("dir", ""))
+    resp = _webdav_req(w, "PROPFIND", url, None, {"Depth": "1"})
+    xml = resp.read().decode("utf-8", "ignore")
+    names = set()
+    for m in re.finditer(r"<(?:D:|d:)?href>([^<]+)</(?:D:|d:)?href>", xml):
+        href = urllib.parse.unquote(m.group(1))
+        name = href.rstrip("/").split("/")[-1]
+        if name and name.endswith(".zip"):
+            names.add(name)
+    return names
+
+
+def _webdav_ensure_dir(w, url):
+    try:
+        resp = _webdav_req(w, "PROPFIND", url, None, {"Depth": "0"})
+        resp.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            resp = _webdav_req(w, "MKCOL", url)
+            resp.read()
+        else:
+            raise
+
+
+def _webdav_test(cfg_cloud):
+    w = cfg_cloud.get("webdav", {})
+    if not str(w.get("url", "")).strip():
+        return {"ok": False, "msg": "请填写 WebDAV 地址"}
+    url = _webdav_abs(w, cfg_cloud.get("dir", ""))
+    try:
+        _webdav_ensure_dir(w, url)
+        return {"ok": True, "msg": "WebDAV 连接成功"}
+    except Exception as e:
+        return {"ok": False, "msg": f"连接失败：{e}"}
+
+
+def _webdav_upload(cfg_cloud, local_zip, name):
+    w = cfg_cloud.get("webdav", {})
+    url = _webdav_abs(w, cfg_cloud.get("dir", ""))
+    _webdav_ensure_dir(w, url)
+    with open(local_zip, "rb") as fh:
+        data = fh.read()
+    put_url = url.rstrip("/") + "/" + name
+    req = urllib.request.Request(put_url, data=data, method="PUT")
+    auth = base64.b64encode(
+        f"{w.get('username', '')}:{w.get('password', '')}".encode()).decode()
+    req.add_header("Authorization", "Basic " + auth)
+    urllib.request.urlopen(req, timeout=120).read()
+
+
+def _webdav_prune(cfg_cloud, keep):
+    if keep <= 0:
+        return
+    names = sorted(_webdav_list_names(cfg_cloud))
+    w = cfg_cloud.get("webdav", {})
+    url = _webdav_abs(w, cfg_cloud.get("dir", ""))
+    for name in names[:max(0, len(names) - keep)]:
+        try:
+            r = _webdav_req(w, "DELETE", url.rstrip("/") + "/" + name)
+            r.read()
+        except Exception:
+            pass
+
+
+def run_cloud_backup(force=False):
+    cfg = get_settings().get("cloud_backup", {})
+    if not force and not cfg.get("enabled", False):
+        return None
+    provider = cfg.get("provider", "webdav")
+    if provider != "webdav":
+        msg = f"{_CLOUD_PROVIDERS.get(provider, provider)}暂未接入，需提供开放平台凭证"
+        _record_backup("cloud", {"ts": datetime.datetime.now().strftime("%Y%m%d-%H%M%S"),
+                                 "kind": "full", "records": 0, "attachments": 0, "size": 0},
+                       False, msg)
+        return {"ok": False, "msg": msg}
+    zp, info = build_backup_package("full")
+    try:
+        _webdav_upload(cfg, zp, os.path.basename(zp))
+        keep = int(cfg.get("keep", 14) or 14)
+        _webdav_prune(cfg, keep)
+        _record_backup("cloud", info, True, "WebDAV 已上传")
+        return info
+    except Exception as e:
+        _record_backup("cloud", info, False, str(e))
+        raise
+    finally:
+        shutil.rmtree(os.path.dirname(zp), ignore_errors=True)
+
+
+_last_backup_date = {"local": None, "cloud": None}
 
 
 def _auto_backup_loop():
     time.sleep(120)
     while True:
         try:
-            make_auto_backup()
+            today = datetime.datetime.now().strftime("%Y-%m-%d")
+            settings = get_settings()
+            lc = settings.get("local_backup", {})
+            cc = settings.get("cloud_backup", {})
+            if lc.get("enabled", True) and _last_backup_date["local"] != today:
+                target_hm = str(lc.get("time", "02:00"))
+                now_hm = datetime.datetime.now().strftime("%H:%M")
+                if now_hm >= target_hm:
+                    run_local_backup()
+                    _last_backup_date["local"] = today
+            if cc.get("enabled", False) and _last_backup_date["cloud"] != today:
+                run_cloud_backup()
+                _last_backup_date["cloud"] = today
         except Exception as e:
             print(f"[自动备份] 失败：{e}", file=sys.stderr)
-        time.sleep(86400)
+        time.sleep(300)
 
 
 init_db()
