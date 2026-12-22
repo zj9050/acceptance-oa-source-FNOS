@@ -206,15 +206,15 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .setting-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:11px 12px 10px;box-shadow:var(--shadow);min-width:0;display:inline-block;width:100%;break-inside:avoid;margin-bottom:9px}
 .setting-card.wide{column-span:all;display:block}
 /* 账号与数据表权限 合并表 */
-.auth-merge-table{width:100%;table-layout:fixed}
+.auth-merge-table{width:100%;table-layout:auto;min-width:766px}
 .auth-merge-table th,.auth-merge-table td{white-space:nowrap}
-.auth-merge-table th.gm-user,.auth-merge-table td.gm-user{text-align:left;width:150px}
-.auth-merge-table th.auth-role,.auth-merge-table td.auth-role{text-align:center;width:130px}
-.auth-merge-table th.auth-actions,.auth-merge-table td.auth-actions{text-align:right;width:156px}
+.auth-merge-table th.gm-user,.auth-merge-table td.gm-user{text-align:left;width:150px;min-width:150px}
+.auth-merge-table th.auth-role,.auth-merge-table td.auth-role{text-align:center;width:130px;min-width:130px}
+.auth-merge-table th.auth-actions,.auth-merge-table td.auth-actions{text-align:right;width:156px;min-width:156px}
 .auth-merge-table th.auth-board,.auth-merge-table td:not(.gm-user):not(.auth-role):not(.auth-actions){min-width:110px}
 .auth-merge-table td{vertical-align:middle}
 .auth-merge-table .role-select{width:120px;margin:0 auto}
-.auth-merge-table td:not(.auth-role)>select{width:100%;max-width:220px;margin:0 auto}
+.auth-merge-table td:not(.auth-role)>select{width:auto;min-width:96px;max-width:220px;margin:0 auto}
 .auth-merge-table .row-actions{justify-content:flex-end;gap:4px;flex-wrap:nowrap}
 .auth-merge-table .row-actions .btn{flex:none}
 .auth-merge-table .row-actions .btn.sm{padding:4px 8px;font-size:12px}
@@ -243,6 +243,7 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .setting-card .row-actions{gap:4px}
 .setting-card .row-actions .btn.sm{padding:4px 8px;font-size:12px}
 .setting-card .grant-matrix select{min-width:96px}
+.setting-card .table-card table.auth-merge-table{min-width:766px}
 .setting-card#adminBackupBlock .field{max-width:480px}
 .bk-row{display:grid;grid-template-columns:1fr 1fr;gap:9px 12px;margin-bottom:10px}
 .bk-row .bk-item{min-width:0}
