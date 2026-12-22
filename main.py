@@ -6,6 +6,7 @@
 """
 import os, io, json, uuid, datetime, re, zipfile, shutil, tempfile, sys, math, mimetypes, subprocess, threading, zlib, time, socket
 import urllib.request, urllib.parse, urllib.error, base64, hashlib
+import xml.etree.ElementTree as ET
 from functools import wraps
 import sqlite3
 
@@ -3319,6 +3320,49 @@ def backups_cloud_test():
     return jsonify(_webdav_test(cloud))
 
 
+@app.route("/api/backups/cloud/browse", methods=["POST"])
+@admin_required
+def backups_cloud_browse():
+    body = request.get_json(silent=True) or {}
+    cloud = body.get("cloud_backup") or get_settings().get("cloud_backup", {})
+    old = get_settings().get("cloud_backup", {})
+    w = cloud.get("webdav", {}) or {}
+    if not w.get("password"):
+        w["password"] = old.get("webdav", {}).get("password", "")
+    cloud["webdav"] = w
+    if cloud.get("provider", "webdav") != "webdav":
+        return jsonify({"ok": False, "msg": "该平台暂未接入"})
+    path = str(body.get("path", "")).strip().strip("/")
+    try:
+        return jsonify(_webdav_list_dir(cloud, path))
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"读取目录失败：{e}"})
+
+
+@app.route("/api/backups/cloud/mkdir", methods=["POST"])
+@admin_required
+def backups_cloud_mkdir():
+    body = request.get_json(silent=True) or {}
+    cloud = body.get("cloud_backup") or get_settings().get("cloud_backup", {})
+    old = get_settings().get("cloud_backup", {})
+    w = cloud.get("webdav", {}) or {}
+    if not w.get("password"):
+        w["password"] = old.get("webdav", {}).get("password", "")
+    cloud["webdav"] = w
+    if cloud.get("provider", "webdav") != "webdav":
+        return jsonify({"ok": False, "msg": "该平台暂未接入"})
+    parent = str(body.get("path", "")).strip().strip("/")
+    name = str(body.get("name", "")).strip().strip("/")
+    if not name:
+        return jsonify({"ok": False, "msg": "请输入文件夹名"})
+    rel = (parent + "/" + name).strip("/")
+    try:
+        _webdav_ensure_dir(w, _webdav_abs(w, rel))
+        return jsonify({"ok": True, "msg": "已创建文件夹", "rel": rel})
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"创建失败：{e}"})
+
+
 # ---------- 一键备份 / 一键恢复 ----------
 @app.route("/api/backup.zip")
 @admin_required
@@ -3696,6 +3740,44 @@ def _webdav_list_names(cfg_cloud):
         if name and name.endswith(".zip"):
             names.add(name)
     return names
+
+
+def _webdav_list_dir(cfg_cloud, path=""):
+    """PROPFIND 列出指定目录下的子目录与文件，区分类型，供前端目录浏览下钻。"""
+    w = cfg_cloud.get("webdav", {})
+    url = _webdav_abs(w, path)
+    resp = _webdav_req(w, "PROPFIND", url, None, {"Depth": "1"})
+    raw = resp.read().decode("utf-8", "ignore")
+    entries = []
+    try:
+        root = ET.fromstring(raw)
+    except Exception:
+        return {"ok": True, "path": path or "", "entries": []}
+    cur_path = urllib.parse.urlparse(url).path.rstrip("/")
+    for resp_el in root.iter():
+        if resp_el.tag.split("}")[-1] != "response":
+            continue
+        href = None
+        is_dir = False
+        for child in resp_el.iter():
+            ct = child.tag.split("}")[-1]
+            if ct == "href" and child.text:
+                href = urllib.parse.unquote(child.text)
+            elif ct == "collection":
+                is_dir = True
+        if not href:
+            continue
+        hpath = urllib.parse.urlparse(href).path.rstrip("/")
+        if not hpath or hpath == cur_path:
+            continue
+        if hpath.startswith(cur_path + "/"):
+            rel = hpath[len(cur_path) + 1:]
+        else:
+            rel = hpath.lstrip("/")
+        entries.append({"name": rel.split("/")[-1], "type": "dir" if is_dir else "file", "rel": rel})
+    entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
+    return {"ok": True, "path": path or "", "entries": entries}
+
 
 
 def _webdav_ensure_dir(w, url):

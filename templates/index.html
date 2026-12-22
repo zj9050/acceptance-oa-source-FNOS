@@ -186,6 +186,23 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .bk-row .bk-item label{display:block;color:var(--muted);font-size:12.5px;margin-bottom:5px}
 .bk-row .bk-item input:not([type=checkbox]):not([type=radio]):not([type=file]),
 .bk-row .bk-item select{width:100%}
+.dir-row{display:flex;gap:8px;align-items:center}
+.dir-row input{flex:1;min-width:0;width:auto}
+.cb-breadcrumb{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:13px;margin-bottom:10px}
+.bc-item{color:var(--primary);cursor:pointer;padding:2px 5px;border-radius:4px}
+.bc-item.active{color:var(--text);font-weight:600;cursor:default}
+.bc-item:hover{background:var(--primary-soft)}
+.bc-sep{color:var(--muted-2)}
+.cb-dir-list{max-height:300px;overflow:auto;border:1px solid var(--line-soft);border-radius:8px}
+.cb-dir,.cb-file{display:flex;align-items:center;gap:8px;padding:8px 12px}
+.cb-dir{cursor:pointer}
+.cb-dir:hover{background:var(--primary-soft)}
+.cb-file{color:var(--muted-2)}
+.cb-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cb-arrow{color:var(--muted-2)}
+.cb-empty{padding:20px;text-align:center;color:var(--muted-2)}
+.cb-mkdir-row{display:flex;gap:8px;flex:1;margin-right:auto}
+.cb-mkdir-row input{width:160px}
 .bk-row .bk-item input:not([type=checkbox]):not([type=radio]):not([type=file]){height:38px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--radius-sm);outline:none;background:#fff;transition:border-color .2s cubic-bezier(.645,.045,.355,1),box-shadow .2s cubic-bezier(.645,.045,.355,1)}
 .bk-row .bk-item input:not([type=checkbox]):not([type=radio]):not([type=file]):focus{border-color:var(--primary-2);background:#fff;box-shadow:0 0 0 3px rgba(0,94,235,.12)}
 .bk-check{display:flex;align-items:center;gap:7px;color:var(--text);font-size:13px;min-width:0;align-self:center}
@@ -959,7 +976,12 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
               <option value="onedrive">OneDrive</option>
             </select>
           </div>
-          <div class="bk-item"><label>远端目录</label><input type="text" id="cbDir" placeholder="oa-backup" autocomplete="off"></div>
+          <div class="bk-item"><label>远端目录</label>
+            <div class="dir-row">
+              <input type="text" id="cbDir" placeholder="oa-backup" autocomplete="off">
+              <button class="btn sm ghost" type="button" id="cbBrowseBtn" onclick="openCloudBrowser()">浏览…</button>
+            </div>
+          </div>
           <div class="bk-item"><label>保留版本份数</label><input type="number" id="cbKeep" min="1" max="100" value="14"></div>
         </div>
         <div id="cbWebdavFields">
@@ -1376,6 +1398,25 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
       </div>
     </div>
     <div class="modal-foot"><button class="btn ghost" onclick="closeAudit()">关闭</button></div>
+  </div>
+</div>
+
+<!-- 云盘目录选择弹窗 -->
+<div class="mask" id="cbBrowserMask">
+  <div class="modal" style="width:520px">
+    <div class="modal-head"><h3>选择云盘保存目录</h3><button class="close-x" onclick="closeCloudBrowser()">×</button></div>
+    <div class="modal-body">
+      <div class="cb-breadcrumb" id="cbBreadcrumb"></div>
+      <div class="cb-dir-list" id="cbDirList"></div>
+    </div>
+    <div class="modal-foot">
+      <div class="cb-mkdir-row">
+        <input type="text" id="cbMkName" placeholder="新建文件夹名" autocomplete="off">
+        <button class="btn sm ghost" type="button" onclick="cloudMkdir()">新建</button>
+      </div>
+      <button class="btn ghost" onclick="closeCloudBrowser()">取消</button>
+      <button class="btn" onclick="confirmCloudDir()">选择此文件夹</button>
+    </div>
   </div>
 </div>
 
@@ -4616,13 +4657,15 @@ async function loadBackupPolicy(){
 }
 function onProviderChange(){
   const p = $("cbProvider").value;
-  const w = $("cbWebdavFields"), hint = $("cbProviderHint");
+  const w = $("cbWebdavFields"), hint = $("cbProviderHint"), browse = $("cbBrowseBtn");
   if(p === "webdav"){
     w.style.display = "";
     hint.style.display = "none";
+    browse.style.display = "";
   }else{
     w.style.display = "none";
     hint.style.display = "";
+    browse.style.display = "none";
     hint.textContent = "该平台需开放平台凭证（client_id / secret 与授权回调地址），当前版本暂未接入，请选择 WebDAV。";
   }
 }
@@ -4675,6 +4718,70 @@ async function testCloud(){
     toast(d.msg, d.ok ? "ok" : "err");
   }catch(e){ toast("测试失败："+e,"err"); }
   finally{ hideBusy(); }
+}
+
+// ---------- 云盘目录浏览 ----------
+let cbBrowsePath = "";
+
+async function openCloudBrowser(){
+  if($("cbProvider").value !== "webdav"){ toast("该平台暂未接入，请选择 WebDAV","err"); return; }
+  if(!$("cbUrl").value.trim()){ toast("请先填写 WebDAV 地址","err"); return; }
+  if(!$("cbUser").value.trim()){ toast("请先填写 WebDAV 账号","err"); return; }
+  cbBrowsePath = $("cbDir").value.trim();
+  await loadCbDir();
+  $("cbBrowserMask").classList.add("show");
+}
+function closeCloudBrowser(){ $("cbBrowserMask").classList.remove("show"); }
+
+async function loadCbDir(){
+  try{
+    const r = await fetch("/api/backups/cloud/browse",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({cloud_backup: collectCloud(), path: cbBrowsePath})});
+    const d = await r.json();
+    if(!d.ok){ toast(d.msg,"err"); return; }
+    cbBrowsePath = d.path || "";
+    renderCbBreadcrumb();
+    renderCbDirList(d.entries||[]);
+  }catch(e){ toast("读取目录失败："+e,"err"); }
+}
+
+function renderCbBreadcrumb(){
+  const bc = $("cbBreadcrumb");
+  const parts = cbBrowsePath ? cbBrowsePath.split("/").filter(Boolean) : [];
+  let html = `<span class="bc-item ${!parts.length?'active':''}" onclick="cbGoPath('')">根目录</span>`;
+  let acc = "";
+  parts.forEach((p,i)=>{ acc = acc? acc+"/"+p : p; html += `<span class="bc-sep">/</span><span class="bc-item ${i===parts.length-1?'active':''}" onclick="cbGoPath('${acc.replace(/'/g,"\\'")}')">${esc(p)}</span>`; });
+  bc.innerHTML = html;
+}
+
+function cbGoPath(rel){ cbBrowsePath = rel; loadCbDir(); }
+
+function renderCbDirList(entries){
+  const box = $("cbDirList");
+  const dirs = entries.filter(e=>e.type==="dir");
+  const files = entries.filter(e=>e.type!=="dir");
+  let html = "";
+  if(!entries.length){ html = `<div class="cb-empty">当前目录为空</div>`; }
+  dirs.forEach(d=>{ html += `<div class="cb-dir" onclick="cbEnterDir('${d.rel.replace(/'/g,"\\'")}')"><span class="cb-ico">📁</span><span class="cb-name">${esc(d.name)}</span><span class="cb-arrow">›</span></div>`; });
+  files.forEach(f=>{ html += `<div class="cb-file"><span class="cb-ico">📄</span><span class="cb-name">${esc(f.name)}</span></div>`; });
+  box.innerHTML = html;
+}
+
+function cbEnterDir(rel){ cbBrowsePath = rel; loadCbDir(); }
+
+async function cloudMkdir(){
+  const name = $("cbMkName").value.trim();
+  if(!name){ toast("请输入文件夹名","err"); return; }
+  try{
+    const r = await fetch("/api/backups/cloud/mkdir",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({cloud_backup: collectCloud(), path: cbBrowsePath, name})});
+    const d = await r.json();
+    toast(d.msg, d.ok?"ok":"err");
+    if(d.ok){ $("cbMkName").value=""; await loadCbDir(); }
+  }catch(e){ toast("创建失败："+e,"err"); }
+}
+
+function confirmCloudDir(){
+  $("cbDir").value = cbBrowsePath;
+  closeCloudBrowser();
 }
 
 // ---------- 完整备份 / 一键恢复 ----------
