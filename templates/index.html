@@ -317,10 +317,11 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .p-cell{display:inline-block;line-height:1.45}
 .pending-empty{color:var(--muted-2);font-size:13px;text-align:center;padding:26px 0}
 @media print{
-  .topbar,.filter-bar,.sidebar,#backTop,.col-act,.row-act,#btnCols,#btnBulkDel,#btnAudit,#btnImport,#btnNew,#btnSaveGap,.add-row{display:none !important}
+  .topbar,.filter-bar,.sidebar,#backTop,.col-act,.row-act,#btnCols,#btnBulkDel,#btnAudit,#btnImport,#btnNew,#btnSaveGap,#addTable,#bodyHead{display:none !important}
   body{background:#fff !important}
   .wrap,.table-card{overflow:visible !important;box-shadow:none !important;border:none !important;flex:none !important}
   table{min-width:0 !important}
+  #headTable{position:static !important}
   thead th{position:static !important}
   tbody td{overflow:visible !important}
   td.col-act{position:static !important;box-shadow:none !important}
@@ -329,7 +330,10 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 /* 表格 */
 .table-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:auto;flex:1;min-height:0;position:relative}
 table{border-collapse:collapse;width:100%;min-width:1180px;table-layout:fixed}
-thead th{position:sticky;top:0;z-index:10;background:#f5f7fa;color:var(--muted);font-weight:600;font-size:12.5px;padding:10px 10px;text-align:var(--ta-h);border-bottom:1px solid var(--line);border-right:1px solid var(--line-soft);white-space:nowrap;overflow:hidden}
+#headTable{position:sticky;top:0;z-index:10;background:#f5f7fa}
+thead th{position:static;background:#f5f7fa;color:var(--muted);font-weight:600;font-size:12.5px;padding:10px 10px;text-align:var(--ta-h);border-bottom:1px solid var(--line);border-right:1px solid var(--line-soft);white-space:nowrap;overflow:hidden}
+/* 主体表内的隐藏基准表头：仅作为固定布局的列宽参照，不可见、不可点 */
+#bodyHead th{visibility:hidden;height:0 !important;padding:0 !important;border:0 !important;overflow:hidden}
 tbody td{padding:0 10px;border-bottom:1px solid var(--line-soft);vertical-align:var(--ta-v);overflow:hidden}
 tbody tr{transition:background .12s}
 tbody tr:hover{background:#f5f7fa}
@@ -343,7 +347,7 @@ tbody tr.row-checked:hover{background:#cfe5e0}
 tbody tr.row-checked td{background:transparent}
 tbody tr.row-checked td.sel{background:var(--primary-soft)}
 .add-row td{background:#f5f7fa}
-#addBody tr.add-row{position:sticky;top:40px;z-index:9}
+#addTable{position:sticky;top:40px;z-index:9;background:#f5f7fa;table-layout:fixed;width:100%;min-width:1180px}
 .add-cell{padding:4px 6px !important}
 .add-cell input,.add-cell select{width:100%;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12.5px;outline:none;background:#fff;height:32px;box-sizing:border-box}
 .add-cell textarea{width:100%;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12.5px;outline:none;background:#fff;min-height:32px;line-height:17px;box-sizing:border-box;resize:none;overflow:hidden}
@@ -892,9 +896,14 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         <p id="esDesc">由超级管理员新建列、选择每列的数据类型后，即可录入与统计。</p>
         <button class="btn" id="esBtn" onclick="openColumnModal()">新建第一列</button>
       </div>
-      <table id="dataTable" style="display:none">
+      <table id="headTable" style="display:none">
         <thead><tr id="headRow"></tr></thead>
+      </table>
+      <table id="addTable" style="display:none">
         <tbody id="addBody"></tbody>
+      </table>
+      <table id="bodyTable" style="display:none">
+        <thead id="bodyHead"><tr id="bodyHeadRow"></tr></thead>
         <tbody id="tbody"></tbody>
       </table>
       <div class="empty-page" id="emptyPage" style="display:none">暂无匹配记录</div>
@@ -2211,7 +2220,9 @@ function jumpPage(){
 function renderEmptyState(){
   const empty = COLS.length === 0;
   $("emptyState").style.display = empty ? "block" : "none";
-  $("dataTable").style.display = empty ? "none" : "table";
+  $("headTable").style.display = empty ? "none" : "table";
+  $("bodyTable").style.display = empty ? "none" : "table";
+  $("addTable").style.display = empty ? "none" : $("addTable").style.display;
   $("emptyPage").style.display = "none";
   if(empty){
     const isAdmin = ME.role === "admin";
@@ -2774,6 +2785,8 @@ function renderHead(){
   }
   if(canEditNow()) html += `<th class="col-act">操作</th>`;
   tr.innerHTML = html;
+  const bh = $("bodyHeadRow"); if(bh) bh.innerHTML = html;
+  syncAddColWidths();
   const hc = tr.querySelector('input.row-check');
   if(hc) hc.indeterminate = headInd;
 }
@@ -4117,15 +4130,28 @@ async function copyPreview(){
   }catch(e){ toast("复制失败，请手动下载查看","err"); }
 }
 
+// 表头列宽落定后，把同样宽度同步到录入横条各单元格，保证两表列对齐
+function syncAddColWidths(){
+  const cells = Array.from(document.querySelectorAll('#addBody .add-cell'));
+  let k = 0;
+  COLS.forEach((c,i)=>{
+    if(isHidden(c.id)) return;
+    const td = cells[k++];
+    if(td && COL_W[i]) td.style.width = COL_W[i] + "px";
+  });
+}
+
 // ---------- 首行内嵌新增 ----------
 function renderAddRow(){
   const body = $("addBody");
+  const table = $("addTable");
   body.innerHTML = "";
-  if(!canEditNow() || !COLS.length) return;
+  if(!canEditNow() || !COLS.length){ table.style.display="none"; return; }
+  table.style.display = "table";
   const tr = document.createElement("tr");
   tr.className = "add-row";
   let tds = `<td class="col-idx"><span class="idx-badge add-badge">＋</span></td>`;
-  COLS.forEach(c=>{
+  COLS.forEach((c,i)=>{
     if(isHidden(c.id)) return;
     let inner;
     if(c.type==="select"){
@@ -4145,7 +4171,8 @@ function renderAddRow(){
     }else{
       inner = `<textarea data-key="${c.id}" rows="1" placeholder="${esc(c.name)}"></textarea>`;
     }
-    tds += `<td class="add-cell">${inner}</td>`;
+    const aw = COL_W[i] ? ` style="width:${COL_W[i]}px"` : "";
+    tds += `<td class="add-cell"${aw}>${inner}</td>`;
   });
   if(hiddenCols.size) tds += `<td class="col-hiddenmark"></td>`;
   tds += `<td class="col-act"><div class="row-actions"><button class="btn sm" onclick="addInlineRecord()">添加</button></div></td>`;
