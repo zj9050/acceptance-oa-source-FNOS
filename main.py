@@ -2878,6 +2878,20 @@ def _export_rows(body, cols, board_id=None):
     return _sort_rows(records, cols, sort_col, sort_dir)
 
 
+def _pending_col_map(body):
+    """待导出明细：{记录id: set(列id) 或 None}；None/无明细表示该条不限制列（全列）。条目 cols 为空视为全列。"""
+    pmap = {}
+    for item in (body.get("pending") or []):
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id"))
+        if not pid:
+            continue
+        cols = item.get("cols") or []
+        pmap[pid] = {str(c) for c in cols} if cols else None
+    return pmap
+
+
 def _xl_image_thumb(path, max_w, max_h):
     """用 PIL 先把原图缩到导出缩略图尺寸，返回 (BytesIO, w, h)；失败返回 None。
 
@@ -2952,6 +2966,8 @@ def export_excel():
     rows_in = _export_rows(body, cols, bid)
     req_cols = body.get("cols") or []
     name_by_id = {str(c["id"]): c["name"] for c in cols}
+    id_by_name = {c["name"]: str(c["id"]) for c in cols}
+    pcol = _pending_col_map(body)
     if req_cols:
         picked = [name_by_id[c] for c in req_cols if c in name_by_id]
     else:
@@ -3001,11 +3017,17 @@ def export_excel():
     THUMB_W, THUMB_H = 150, 90
     row_image_px = {}
     for rec in rows_in:
+        rid = str(rec.get("id"))
+        allow = pcol.get(rid)
         m = _row_to_name_map(rec, cols)
         att_map = (rec.get("att", {}) if isinstance(rec, dict) else {}) or {}
         row = []
         file_cells = []
         for idx, name in enumerate(picked, 1):
+            cid = id_by_name.get(name)
+            if allow is not None and cid not in allow:
+                row.append("")  # 该条未加入此列，留空
+                continue
             raw = str(m.get(name, "") or "")
             if name in num_names:
                 n = parse_num(raw)
@@ -3116,6 +3138,8 @@ def export_pdf():
     cols = load_columns(bid)
     rows_in = _export_rows(body, cols, bid)
     name_by_id = {str(c["id"]): c["name"] for c in cols}
+    id_by_name = {c["name"]: str(c["id"]) for c in cols}
+    pcol = _pending_col_map(body)
     if req_cols:
         picked = [name_by_id[c] for c in req_cols if c in name_by_id]
     else:
@@ -3129,7 +3153,14 @@ def export_pdf():
         p = os.path.join(UPLOAD_DIR, _safe_basename(wm["image"]))
         if os.path.isfile(p):
             wm_img = p
-    rows_map = [_row_to_name_map(rec, cols) for rec in rows_in]
+    rows_map = []
+    for rec in rows_in:
+        rid = str(rec.get("id"))
+        allow = pcol.get(rid)
+        m = _row_to_name_map(rec, cols)
+        if allow is not None:
+            m = {n: v for n, v in m.items() if id_by_name.get(n) in allow}
+        rows_map.append(m)
     pdf_bytes = pdf_report.build_pdf(rows_map, wm,
                                      title=title, cols=picked,
                                      layout=settings.get("pdf_layout"),
