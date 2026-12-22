@@ -3771,6 +3771,17 @@ def _auto_backup_loop():
 init_db()
 threading.Thread(target=_auto_backup_loop, daemon=True).start()
 
+
+def _warmup_file_owner():
+    """启动后后台预热附件归属索引，避免首个附件请求阻塞在全表扫描上。"""
+    try:
+        _file_owner_map()
+    except Exception as e:
+        print(f"[预热] 附件归属索引构建失败：{e}", file=sys.stderr)
+
+
+threading.Thread(target=_warmup_file_owner, daemon=True).start()
+
 if __name__ == "__main__":
     https_enabled = bool(get_settings().get("https", {}).get("enabled"))
     if https_enabled:
