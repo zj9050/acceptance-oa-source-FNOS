@@ -64,8 +64,9 @@
 | 文件 | 说明 |
 | --- | --- |
 | `performance-oa-2.0.41.fpk` | 飞牛 fnOS 安装包：内含离线镜像、完整源码副本、证书与安装向导；一个包内即可建多张数据表。 |
+| `performance-oa-2.0.41-DockerDesktop.zip` | 纯 PC / 服务器 Docker Desktop 离线部署包：内含离线镜像、完整源码、启动/停止/重启脚本与部署指南，解压后双击脚本即可运行，支持多实例。 |
 | `performance-oa-2.0.41.tar.gz` | 离线 Docker 镜像（`docker save` 产物），用于无网环境 `docker load` 加载。 |
-| `OA根证书安装工具.exe` | Windows 一键把内网根证书导入「受信任的根证书颁发机构」，无需另带 `.crt` 文件。 |
+| `OA-CA-Installer.exe` | Windows 一键把内网根证书导入「受信任的根证书颁发机构」，无需另带 `.crt` 文件。 |
 | 源码（本仓库 `main`） | 业务源码，供查阅与二次构建；离线依赖、字体、私钥与运行数据不入库（见 [SOURCE.md](SOURCE.md)）。 |
 | GHCR 镜像 | `ghcr.io/zj9050/performance-oa:2.0.41`（有网环境可直接拉取，另有 `latest` 标签）。 |
 
@@ -83,6 +84,9 @@
 4. 全新安装即为空库，仅内置初始账号。
 
 ### 方式二：PC / 服务器 Docker（离线镜像）
+
+> 不想敲命令：直接下载 `performance-oa-2.0.41-DockerDesktop.zip`，解压到本地后双击 `启动OA.bat` 即可（Windows / macOS 脚本与说明见包内 `README-DockerDesktop.md`）。
+
 1. 加载离线镜像：
    ```bash
    docker load -i performance-oa-2.0.41.tar.gz
@@ -129,7 +133,7 @@ docker pull ghcr.io/zj9050/performance-oa:2.0.41
 
 浏览器默认不信任裸自签证书，需把内网根证书一次性导入每台访问电脑的受信任根存储：
 
-- **一键导入（推荐）**：双击 `OA根证书安装工具.exe`，根证书已内嵌，优先加入本机所有用户，未获管理员权限时退到当前用户；已存在时提示无需重复安装。出现系统安全提示时点「仍要运行」即可。
+- **一键导入（推荐）**：双击 `OA-CA-Installer.exe`，根证书已内嵌，优先加入本机所有用户，未获管理员权限时退到当前用户；已存在时提示无需重复安装。出现系统安全提示时点「仍要运行」即可。
 - **手动导入**：在应用「设置 → HTTPS 安全访问」下载根证书（`oa-root-ca.crt`），双击 → 安装证书 → 选「本地计算机」→「受信任的根证书颁发机构」→ 完成；或管理员命令行执行：
   ```bash
   certutil -addstore -f Root oa-root-ca.crt
