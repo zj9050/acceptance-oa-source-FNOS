@@ -291,11 +291,11 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .filter-top{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}
 .filter-top .field{position:relative;margin:0;flex:0 1 280px;min-width:220px;display:flex;align-items:center}
 .filter-top .field label{position:absolute;top:-19px;left:0;margin:0;white-space:nowrap}
-.filter-top .filter-actions{margin-top:0;flex:1;justify-content:flex-end}
+.filter-top .filter-actions{margin-top:14px;flex:1 1 100%;justify-content:flex-end}
 .filter-top .filter-actions .btn{height:38px;padding:0 16px;line-height:1}
 #fGlobal{height:38px;padding:0 12px;line-height:38px}
 .filter-actions{display:flex;gap:10px 10px;row-gap:10px;margin-top:14px;flex-wrap:wrap;align-items:center;justify-content:flex-end}
-.stat{color:var(--muted);font-size:13px;margin-left:auto}
+.stat{color:var(--muted);font-size:13px;margin-left:14px;white-space:nowrap}
 .chk-inline{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px;white-space:nowrap}
 .chk-inline input{accent-color:var(--primary);cursor:pointer;flex:none}
 .checked-stat{color:var(--primary);font-size:12.5px;display:inline-flex;align-items:center;gap:6px}
@@ -314,6 +314,7 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
   table{min-width:0 !important}
   thead th{position:static !important}
   tbody td{overflow:visible !important}
+  td.col-act{position:static !important;box-shadow:none !important}
 }
 
 /* 表格 */
@@ -442,7 +443,11 @@ th.sel-head{background:#e7f2f0;color:var(--primary);box-shadow:inset 0 0 0 1px v
 .filter-btn{border:none;background:none;color:var(--muted-2);padding:2px;border-radius:5px;display:flex;align-items:center}
 .filter-btn:hover{background:var(--primary-soft);color:var(--primary)}
 .filter-btn.active{color:var(--primary);background:var(--primary-soft)}
-.col-act{width:66px;white-space:nowrap;overflow:visible}
+.col-act{width:66px;white-space:nowrap;overflow:visible;position:sticky;right:0;z-index:5;background:#fff;box-shadow:-6px 0 10px -8px rgba(15,23,42,.2)}
+thead th.col-act{z-index:11;background:#f5f7fa}
+tbody tr:hover td.col-act{background:#f5f7fa}
+tbody tr.row-checked td.col-act{background:var(--primary-soft)}
+tbody tr.row-checked:hover td.col-act{background:#cfe5e0}
 .row-actions{display:flex;gap:6px;flex-wrap:nowrap;justify-content:flex-end;align-items:center}
 .empty{color:var(--muted-2);font-size:12.5px}
 .empty-page{text-align:center;color:var(--muted);padding:60px 0}
