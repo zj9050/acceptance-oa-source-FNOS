@@ -86,6 +86,11 @@ app.config["MAX_CONTENT_LENGTH"] = 300 * 1024 * 1024
 @app.after_request
 def _gzip_json(resp):
     """对 JSON/文本响应做 gzip 压缩，减少首屏全量数据的传输体积。"""
+    # 主页面 HTML 不缓存：避免版本更新后浏览器沿用旧前端，出现切表/界面异常
+    if "text/html" in resp.headers.get("Content-Type", ""):
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        resp.headers["Pragma"] = "no-cache"
+        resp.headers["Expires"] = "0"
     if resp.direct_passthrough:
         return resp
     if resp.headers.get("Content-Encoding"):
@@ -750,9 +755,19 @@ def next_seqs(conn, count, position, board_id):
 _cache_lock = threading.Lock()
 _cache = {}  # board_id -> {"loaded":.., "cols":.., "records":.., "facets":{}}
 
+# 附件文件名 -> 所属数据表 id 的全局索引：避免每个附件请求都全表扫描记录 JSON
+_file_owner_cache = None
+_file_owner_lock = threading.Lock()
+
 
 def _cache_slot(board_id):
     return _cache.setdefault(board_id, {"loaded": False, "cols": None, "records": None, "facets": {}})
+
+
+def _invalidate_file_owner():
+    global _file_owner_cache
+    with _file_owner_lock:
+        _file_owner_cache = None
 
 
 def invalidate_cache(board_id=None):
@@ -761,6 +776,8 @@ def invalidate_cache(board_id=None):
             _cache.clear()
         else:
             _cache.pop(board_id, None)
+    # 附件归属索引为跨表全局缓存，写记录/附件后一并失效
+    _invalidate_file_owner()
 
 
 def _cached_records(board_id):
@@ -2247,22 +2264,34 @@ def _referenced_files():
     return refs
 
 
+def _file_owner_map():
+    """惰性构建并返回 {附件文件名: 数据表 id} 索引；首次构建一次全表扫描，之后 O(1) 查询。"""
+    global _file_owner_cache
+    if _file_owner_cache is None:
+        with _file_owner_lock:
+            if _file_owner_cache is None:
+                m = {}
+                conn = db()
+                try:
+                    for r in conn.execute("SELECT board_id, data FROM records").fetchall():
+                        try:
+                            d = json.loads(r["data"] or "{}")
+                        except Exception:
+                            continue
+                        for raw in d.values():
+                            for att in parse_file_list(raw):
+                                f = att.get("file")
+                                if f and f not in m:
+                                    m[f] = r["board_id"]
+                finally:
+                    conn.close()
+                _file_owner_cache = m
+    return _file_owner_cache
+
+
 def _file_owner_board(fname):
     """根据附件文件名反查其所属数据表 id；未被任何记录引用时返回 None。"""
-    conn = db()
-    try:
-        for r in conn.execute("SELECT board_id, data FROM records").fetchall():
-            try:
-                d = json.loads(r["data"] or "{}")
-            except Exception:
-                continue
-            for raw in d.values():
-                for att in parse_file_list(raw):
-                    if att["file"] == fname:
-                        return r["board_id"]
-    finally:
-        conn.close()
-    return None
+    return _file_owner_map().get(fname)
 
 
 @app.route("/api/maintenance/orphans", methods=["POST"])
