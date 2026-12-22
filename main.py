@@ -87,8 +87,9 @@ app.config["MAX_CONTENT_LENGTH"] = 300 * 1024 * 1024
 @app.after_request
 def _gzip_json(resp):
     """对 JSON/文本响应做 gzip 压缩，减少首屏全量数据的传输体积。"""
-    # 主页面 HTML 不缓存：避免版本更新后浏览器沿用旧前端，出现切表/界面异常
-    if "text/html" in resp.headers.get("Content-Type", ""):
+    # 主页面 HTML 与 API JSON 均不缓存：避免版本更新后浏览器沿用旧前端，或重复打开弹窗命中旧数据
+    ctype = resp.headers.get("Content-Type", "")
+    if "text/html" in ctype or "application/json" in ctype:
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         resp.headers["Pragma"] = "no-cache"
         resp.headers["Expires"] = "0"
@@ -693,6 +694,7 @@ SETTING_DEFAULTS = {
     "local_backup": {"enabled": True, "mode": "full", "dir": "", "keep": 10, "time": "02:00"},
     "cloud_backup": {"enabled": False, "provider": "webdav", "dir": "oa-backup", "keep": 14,
                      "webdav": {"url": "", "username": "", "password": ""}},
+    "history": {"retention_days": 30},
 }
 
 
@@ -881,6 +883,20 @@ def init_db():
         perm TEXT NOT NULL DEFAULT 'read',
         PRIMARY KEY(user_id, board_id)
     );
+    CREATE TABLE IF NOT EXISTS record_versions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        record_id TEXT NOT NULL,
+        board_id INTEGER NOT NULL DEFAULT 1,
+        action TEXT NOT NULL,
+        before TEXT DEFAULT '{}',
+        after TEXT DEFAULT '{}',
+        snapshot TEXT DEFAULT '{}',
+        actor TEXT DEFAULT '',
+        ts TEXT,
+        deleted INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_rv_record ON record_versions(record_id);
+    CREATE INDEX IF NOT EXISTS idx_rv_ts ON record_versions(ts);
     """)
     # 旧库迁移：补充可能缺失的元数据列
     existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(columns)").fetchall()}
@@ -960,6 +976,50 @@ def log_action(action, target="", detail=""):
         conn = db()
         conn.execute("INSERT INTO audit_log(ts,actor,action,target,detail) VALUES(?,?,?,?,?)",
                      (now, who, action, str(target)[:120], str(detail)[:500]))
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+# ---------- 历史版本快照 ----------
+def _history_days():
+    """历史版本保留天数；0 表示永久保留。非法值回退默认 30 天。"""
+    try:
+        d = int(get_settings().get("history", {}).get("retention_days", 30))
+        return max(0, min(3650, d))
+    except (TypeError, ValueError):
+        return 30
+
+
+def _save_version(conn, record_id, board_id, action, before, after, snapshot, actor, deleted=0):
+    """向当前事务写入一条版本快照；记录内容以 JSON 落库。"""
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        "INSERT INTO record_versions(record_id,board_id,action,before,after,snapshot,actor,ts,deleted) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        (record_id, board_id, action,
+         json.dumps(before or {}, ensure_ascii=False),
+         json.dumps(after or {}, ensure_ascii=False),
+         json.dumps(snapshot or {}, ensure_ascii=False),
+         actor, now, 1 if deleted else 0))
+
+
+def _prune_versions():
+    """按保留天数清理过期版本；永久保留（0）或清理失败时静默跳过。"""
+    days = _history_days()
+    if days <= 0:
+        return
+    conn = None
+    try:
+        cutoff = (datetime.datetime.now() - datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        conn = db()
+        conn.execute("DELETE FROM record_versions WHERE ts < ?", (cutoff,))
         conn.commit()
     except Exception:
         pass
@@ -1208,6 +1268,7 @@ def delete_board(bid):
             pass
     refs = _referenced_att_files(conn)
     conn.execute("DELETE FROM records WHERE board_id=?", (bid,))
+    conn.execute("DELETE FROM record_versions WHERE board_id=?", (bid,))
     conn.execute("DELETE FROM columns WHERE board_id=?", (bid,))
     conn.execute("DELETE FROM grants WHERE board_id=?", (bid,))
     conn.execute("DELETE FROM boards WHERE id=?", (bid,))
@@ -2091,7 +2152,9 @@ def create_record():
     seq = next_seqs(conn, 1, insert_position(), bid)[0]
     conn.execute("INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id) VALUES(?,?,?,?,?,?,?,?,?)",
                  (rid, json.dumps(vals, ensure_ascii=False), py, now, now, actor, actor, seq, bid))
+    _save_version(conn, rid, bid, "create", {}, vals, vals, actor, 0)
     conn.commit(); conn.close()
+    _prune_versions()
     invalidate_cache(bid)
     log_action("新增记录", f"表{bid} {rid}", _record_summary(vals, cols))
     return jsonify({"ok": True, "msg": "新增成功", "id": rid, "duplicates": dup})
@@ -2117,10 +2180,16 @@ def update_record(rid):
         conn.close(); return jsonify({"ok": False, "msg": str(e)}), 400
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     actor = current_user().get("username", "")
+    try:
+        before = json.loads(row["data"] or "{}")
+    except Exception:
+        before = {}
     dup = _count_duplicates(conn, vals, cols, bid, exclude_id=rid)
     conn.execute("UPDATE records SET data=?, _py=?, updated_at=?, updated_by=? WHERE id=?",
                  (json.dumps(vals, ensure_ascii=False), py, now, actor, rid))
+    _save_version(conn, rid, bid, "update", before, vals, vals, actor, 0)
     conn.commit(); conn.close()
+    _prune_versions()
     invalidate_cache(bid)
     log_action("编辑记录", f"表{bid} {rid}", _record_summary(vals, cols))
     return jsonify({"ok": True, "msg": "保存成功", "duplicates": dup})
@@ -2134,6 +2203,7 @@ def bulk_delete_records():
         return err
     if not board_can_edit(bid):
         return jsonify({"ok": False, "msg": "无删除权限"}), 403
+    actor = current_user().get("username", "")
     body = request.get_json(force=True) or {}
     ids = body.get("ids") or []
     # 按当前筛选条件跨页删除：后端按检索/筛选/特殊条件解析记录 ID，上限 5000 条
@@ -2155,7 +2225,9 @@ def bulk_delete_records():
             data = json.loads(row["data"] or "{}")
             pending_atts[row["id"]] = _att_files_of_record(data)
         except Exception:
+            data = {}
             pending_atts[row["id"]] = set()
+        _save_version(conn, row["id"], bid, "delete", data, {}, data, actor, 1)
         conn.execute("DELETE FROM records WHERE id=? AND board_id=?", (row["id"], bid))
         removed += 1
     # 仅删除已无任何记录引用的附件；仍被其余记录引用的保留，避免误删共享图片
@@ -2170,6 +2242,7 @@ def bulk_delete_records():
                 except OSError:
                     pass
     conn.commit(); conn.close()
+    _prune_versions()
     invalidate_cache(bid)
     log_action("批量删除", f"表{bid} {removed} 条", "IDs: " + ",".join(ids[:20]))
     return jsonify({"ok": True, "msg": f"已删除 {removed} 条记录", "removed": removed})
@@ -2183,17 +2256,21 @@ def delete_record(rid):
         return err
     if not board_can_edit(bid):
         return jsonify({"ok": False, "msg": "无删除权限"}), 403
+    actor = current_user().get("username", "")
     conn = db()
     row = conn.execute("SELECT id, data FROM records WHERE id=? AND board_id=?", (rid, bid)).fetchone()
     if not row:
         conn.close(); return jsonify({"ok": False, "msg": "记录不存在"}), 404
     # 删除记录时清理附件文件：仅删除已无其他记录引用的附件，共享图片不被误删
     att_files = set()
+    old_data = {}
     try:
         data = json.loads(row["data"] or "{}")
+        old_data = data
         att_files = _att_files_of_record(data)
     except Exception:
         pass
+    _save_version(conn, rid, bid, "delete", old_data, {}, old_data, actor, 1)
     conn.execute("DELETE FROM records WHERE id=? AND board_id=?", (rid, bid))
     conn.commit()
     refs = _referenced_att_files(conn)
@@ -2209,6 +2286,106 @@ def delete_record(rid):
     invalidate_cache(bid)
     log_action("删除记录", f"表{bid} {rid}")
     return jsonify({"ok": True, "msg": "已删除"})
+
+
+# ---------- 历史版本 / 回退 ----------
+def _parse_json_field(raw):
+    try:
+        return json.loads(raw or "{}")
+    except Exception:
+        return {}
+
+
+@app.route("/api/records/<rid>/versions", methods=["GET"])
+@login_required
+def record_versions_list(rid):
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_read(bid):
+        return jsonify({"ok": False, "msg": "无权查看该数据表"}), 403
+    conn = db()
+    rows = conn.execute(
+        "SELECT id, action, before, after, snapshot, actor, ts, deleted "
+        "FROM record_versions WHERE record_id=? AND board_id=? ORDER BY id DESC",
+        (rid, bid)).fetchall()
+    cur = conn.execute("SELECT data FROM records WHERE id=? AND board_id=?", (rid, bid)).fetchone()
+    conn.close()
+    versions = [{
+        "id": r["id"], "action": r["action"], "actor": r["actor"], "ts": r["ts"],
+        "before": _parse_json_field(r["before"]), "after": _parse_json_field(r["after"]),
+        "snapshot": _parse_json_field(r["snapshot"]), "deleted": r["deleted"],
+    } for r in rows]
+    current = _parse_json_field(cur["data"]) if cur else None
+    return jsonify({"ok": True, "rid": rid, "exists": cur is not None,
+                    "current": current, "versions": versions})
+
+
+@app.route("/api/records/<rid>/versions/<vid>", methods=["GET"])
+@login_required
+def record_version_preview(rid, vid):
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_read(bid):
+        return jsonify({"ok": False, "msg": "无权查看该数据表"}), 403
+    conn = db()
+    ver = conn.execute("SELECT * FROM record_versions WHERE id=? AND record_id=? AND board_id=?",
+                       (vid, rid, bid)).fetchone()
+    if not ver:
+        conn.close()
+        return jsonify({"ok": False, "msg": "版本不存在"}), 404
+    cur = conn.execute("SELECT data FROM records WHERE id=? AND board_id=?", (rid, bid)).fetchone()
+    conn.close()
+    return jsonify({"ok": True, "version": {
+        "id": ver["id"], "action": ver["action"], "actor": ver["actor"], "ts": ver["ts"],
+        "before": _parse_json_field(ver["before"]), "after": _parse_json_field(ver["after"]),
+        "snapshot": _parse_json_field(ver["snapshot"]), "deleted": ver["deleted"]},
+        "current": _parse_json_field(cur["data"]) if cur else None, "exists": cur is not None})
+
+
+@app.route("/api/records/<rid>/rollback", methods=["POST"])
+@login_required
+def record_rollback(rid):
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_edit(bid):
+        return jsonify({"ok": False, "msg": "无回退权限"}), 403
+    body = request.get_json(force=True) or {}
+    vid = body.get("version_id")
+    conn = db()
+    ver = conn.execute("SELECT * FROM record_versions WHERE id=? AND record_id=? AND board_id=?",
+                       (vid, rid, bid)).fetchone()
+    if not ver:
+        conn.close()
+        return jsonify({"ok": False, "msg": "版本不存在"}), 404
+    snapshot = _parse_json_field(ver["snapshot"])
+    cur = conn.execute("SELECT * FROM records WHERE id=? AND board_id=?", (rid, bid)).fetchone()
+    cols = load_columns(bid)
+    actor = current_user().get("username", "")
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if cur:
+        before = _parse_json_field(cur["data"])
+        py = py_blob(snapshot, cols)
+        conn.execute("UPDATE records SET data=?, _py=?, updated_at=?, updated_by=? WHERE id=?",
+                     (json.dumps(snapshot, ensure_ascii=False), py, now, actor, rid))
+        _save_version(conn, rid, bid, "rollback", before, snapshot, snapshot, actor, 0)
+        msg = "已回退到所选版本"
+    else:
+        py = py_blob(snapshot, cols)
+        seq = next_seqs(conn, 1, insert_position(), bid)[0]
+        conn.execute(
+            "INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (rid, json.dumps(snapshot, ensure_ascii=False), py, now, now, actor, actor, seq, bid))
+        _save_version(conn, rid, bid, "restore", {}, snapshot, snapshot, actor, 0)
+        msg = "已恢复被删除的记录"
+    conn.commit(); conn.close()
+    _prune_versions()
+    invalidate_cache(bid)
+    log_action("回退版本", f"表{bid} {rid}", f"版本 {vid}")
+    return jsonify({"ok": True, "msg": msg})
 
 
 # ---------- 附件上传 / 下载 / 预览 ----------
@@ -2549,6 +2726,7 @@ def import_records():
         if mode == "replace":
             _snapshot_db("pre-import")
             conn.execute("DELETE FROM records WHERE board_id=?", (bid,))
+            conn.execute("DELETE FROM record_versions WHERE board_id=?", (bid,))
             existing_keys = set()
         else:
             old = conn.execute("SELECT data FROM records WHERE board_id=?", (bid,)).fetchall()
@@ -3109,6 +3287,16 @@ def save_settings_api():
         if pos in ("first", "last"):
             save_setting("insert_position", {"position": pos})
 
+    hs = body.get("history")
+    if isinstance(hs, dict):
+        try:
+            days = int(hs.get("retention_days", 30))
+        except (TypeError, ValueError):
+            days = 30
+        days = max(0, min(3650, days))
+        save_setting("history", {"retention_days": days})
+        _prune_versions()
+
     dl = body.get("detail_layout")
     if isinstance(dl, dict):
         mode = dl.get("mode", "column")
@@ -3545,6 +3733,7 @@ def clear_all_data():
     conn = db()
     try:
         conn.execute("DELETE FROM records")
+        conn.execute("DELETE FROM record_versions")
         conn.execute("DELETE FROM columns")
         conn.execute("DELETE FROM grants")
         conn.execute("DELETE FROM boards")

@@ -456,6 +456,39 @@ th.drag-right{box-shadow:inset -3px 0 0 var(--primary)}
 .audit-table th{color:var(--muted);font-weight:600}
 .audit-wrap{max-height:52vh;overflow:auto;margin-top:10px}
 
+/* 历史版本 / 回退 */
+.hv-layout{display:flex;gap:12px;min-height:46vh;max-height:56vh}
+.hv-timeline{width:300px;flex:none;overflow:auto;border:1px solid var(--line-soft);border-radius:var(--radius-sm);padding:8px}
+.hv-preview{flex:1;overflow:auto;border:1px solid var(--line-soft);border-radius:var(--radius-sm);padding:10px}
+.hv-item{padding:8px 10px;border:1px solid var(--line-soft);border-radius:var(--radius-sm);margin-bottom:8px;cursor:pointer;transition:background .12s,border-color .12s}
+.hv-item:hover{border-color:var(--primary-2)}
+.hv-item.selected{background:var(--primary-soft);border-color:var(--sel-line)}
+.hv-item-head{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.hv-tag{font-size:12px;padding:1px 8px;border-radius:10px;color:#fff}
+.hv-tag.hv-create{background:var(--ok)}
+.hv-tag.hv-update{background:var(--primary)}
+.hv-tag.hv-delete{background:var(--err)}
+.hv-tag.hv-rollback{background:var(--warn)}
+.hv-tag.hv-restore{background:var(--ok)}
+.hv-time{font-size:12px;color:var(--muted)}
+.hv-item-meta{font-size:12px;color:var(--muted-2);margin-bottom:4px}
+.hv-item-diff{display:flex;flex-wrap:wrap;gap:4px}
+.hv-sum{font-size:11.5px;color:var(--muted);background:var(--line-soft);border-radius:4px;padding:1px 6px}
+.hv-empty{padding:26px 12px;text-align:center;color:var(--muted-2);font-size:13px}
+.hv-preview-head{font-size:13px;font-weight:600;color:var(--muted);margin-bottom:10px}
+.hv-note{font-size:12.5px;margin-bottom:10px;padding:8px 10px;border-radius:var(--radius-sm)}
+.hv-note-del{background:#fef0f0;color:var(--err)}
+.hv-rows{display:flex;flex-direction:column;gap:6px}
+.hv-row{display:grid;grid-template-columns:130px 1fr auto 1fr;gap:8px;align-items:start;padding:7px 10px;border:1px solid var(--line-soft);border-radius:var(--radius-sm)}
+.hv-row.changed{border-color:var(--line);background:#fcfcfd}
+.hv-col{font-size:12.5px;color:var(--muted);font-weight:600}
+.hv-cell{font-size:12.5px;word-break:break-all;white-space:pre-wrap}
+.hv-old{color:var(--err);background:#fef0f0;border-radius:4px;padding:3px 6px}
+.hv-new{color:#3f9c1e;background:#f0f9eb;border-radius:4px;padding:3px 6px}
+.hv-arrow{color:var(--muted-2)}
+.hv-none{color:var(--muted-2)}
+.icon-btn.history{color:var(--primary)}
+
 /* 空状态引导 */
 .empty-state{padding:70px 24px;text-align:center}
 .empty-state .es-icon{width:64px;height:64px;border-radius:18px;background:var(--primary-soft);color:var(--primary);display:flex;align-items:center;justify-content:center;margin:0 auto 18px}
@@ -957,6 +990,18 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
+      <div class="setting-card" id="historyBlock" data-group="backup">
+        <div class="section-title">历史版本保留</div>
+        <div class="hint">记录每次新增、编辑、删除，可在记录详情或行操作菜单查看历史版本并预览回退；超过保留天数的旧版本自动清理，设为 0 表示永久保留。</div>
+        <div class="field">
+          <label>版本保留天数（0 = 永久保留）</label>
+          <input type="number" id="historyRetention" min="0" max="3650" value="30" autocomplete="off">
+        </div>
+        <div class="filter-actions">
+          <button class="btn" onclick="saveHistorySetting()">保存历史版本设置</button>
+        </div>
+      </div>
+
       <div class="setting-card" id="adminLocalBackupBlock" data-group="backup">
         <div class="section-title">本地自动备份</div>
         <div class="hint">按设定时间自动把数据库与附件备份到本地目录；全量备份打包全部附件，增量备份仅打包上次备份之后新增 / 改动的附件，数据库每次都做完整快照。</div>
@@ -1161,7 +1206,10 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
   <div class="modal detail-modal">
     <div class="modal-head"><h3 id="detailTitle">记录详情</h3><button class="close-x" onclick="closeDetail()">×</button></div>
     <div class="modal-body"><div id="detailBody" class="detail-list"></div></div>
-    <div class="modal-foot"><button class="btn ghost" onclick="closeDetail()">关闭</button></div>
+    <div class="modal-foot">
+      <button class="btn ghost" id="detailHistoryBtn" style="display:none" onclick="openHistory(detailRecId)">历史版本</button>
+      <button class="btn ghost" onclick="closeDetail()">关闭</button>
+    </div>
   </div>
 </div>
 
@@ -1416,6 +1464,23 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
       </div>
     </div>
     <div class="modal-foot"><button class="btn ghost" onclick="closeAudit()">关闭</button></div>
+  </div>
+</div>
+
+<!-- 历史版本 / 回退弹窗 -->
+<div class="mask" id="historyMask">
+  <div class="modal" style="width:880px">
+    <div class="modal-head"><h3 id="historyTitle">历史版本</h3><button class="close-x" onclick="closeHistory()">×</button></div>
+    <div class="modal-body">
+      <div class="hv-layout">
+        <div class="hv-timeline" id="hvTimeline"></div>
+        <div class="hv-preview" id="hvPreview"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" onclick="closeHistory()">关闭</button>
+      <button class="btn" id="hvRollbackBtn" onclick="confirmRollback()" disabled>确认回退到所选版本</button>
+    </div>
   </div>
 </div>
 
@@ -2598,6 +2663,9 @@ function render(measure=true){
     });
     if(hiddenCols.size) tds += `<td class="col-hiddenmark"></td>`;
     if(canEdit) tds += `<td class="col-act"><div class="row-actions">
+      <button class="icon-btn history" onclick="event.stopPropagation();openHistory('${rec.id}')" aria-label="历史版本">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+      </button>
       <button class="icon-btn edit" onclick="event.stopPropagation();openEdit('${rec.id}')" aria-label="编辑记录">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>
       </button>
@@ -3639,6 +3707,8 @@ function closeEdit(){ $("editMask").classList.remove("show"); }
 // ---------- 记录详情 ----------
 function openDetail(id){
   const rec = ALL.find(x=>x.id===id); if(!rec) return;
+  detailRecId = id;
+  $("detailHistoryBtn").style.display = canEditNow() ? "" : "none";
   $("detailTitle").textContent = "记录详情 " + rec.id;
   const rowMode = detailLayout.mode === "row";
   const valHtml = c=>{
@@ -3711,6 +3781,7 @@ const _maskOutsideClose = {
   exportMask: closeExport,
   pendingMask: closePending,
   auditMask: closeAudit,
+  historyMask: closeHistory,
   confirmMask: cfCancel,
   promptMask: pfCancel,
 };
@@ -4075,13 +4146,13 @@ async function bulkDelete(){
 
 // ---------- 通用确认弹窗 ----------
 let _confirmResolver = null;
-function uiConfirm(title, message, danger=false){
+function uiConfirm(title, message, danger=false, okText=""){
   return new Promise(resolve=>{
     _confirmResolver = resolve;
     $("cfTitle").textContent = title || "确认操作";
     $("cfMsg").textContent = message || "";
     const btn = $("cfOk");
-    btn.textContent = danger ? "确认删除" : "确认";
+    btn.textContent = okText || (danger ? "确认删除" : "确认");
     $("confirmMask").classList.add("show");
   });
 }
@@ -4130,6 +4201,124 @@ async function openAudit(){
 }
 function closeAudit(){ $("auditMask").classList.remove("show"); }
 
+// ---------- 历史版本 / 回退 ----------
+let detailRecId = null;
+let HV_RID = null, HV_VERSIONS = [], HV_CURRENT = null, HV_SELECTED = null;
+const HV_ACTION_LABEL = {create:"新增", update:"编辑", delete:"删除", rollback:"回退", restore:"恢复"};
+const HV_ACTION_CLS = {create:"hv-create", update:"hv-update", delete:"hv-delete", rollback:"hv-rollback", restore:"hv-restore"};
+
+async function openHistory(rid){
+  if(!rid) return;
+  HV_RID = rid; HV_SELECTED = null; HV_VERSIONS = []; HV_CURRENT = null;
+  $("historyTitle").textContent = "历史版本 " + rid;
+  $("hvTimeline").innerHTML = `<div class="hv-empty">加载中…</div>`;
+  $("hvPreview").innerHTML = "";
+  $("hvRollbackBtn").disabled = true;
+  $("historyMask").classList.add("show");
+  try{
+    const r = await fetch("/api/records/"+encodeURIComponent(rid)+"/versions?board_id="+encodeURIComponent(CUR_BOARD_ID),{credentials:"include",cache:"no-store"});
+    const d = await r.json();
+    if(!d.ok){ toast(d.msg||"加载失败","warn"); return; }
+    HV_VERSIONS = d.versions||[]; HV_CURRENT = d.current;
+    renderHistory();
+  }catch(e){ toast("历史版本加载失败","warn"); }
+}
+function closeHistory(){ $("historyMask").classList.remove("show"); }
+
+function hvFieldDiffs(before, after){
+  const keys = new Set([...Object.keys(before||{}), ...Object.keys(after||{})]);
+  const out = [];
+  keys.forEach(k=>{
+    const b = (before||{})[k] ?? "";
+    const a = (after||{})[k] ?? "";
+    if(String(b) !== String(a)) out.push({col:k, before:b, after:a});
+  });
+  return out;
+}
+function hvColName(cid){
+  const c = COLS.find(x=>String(x.id)===String(cid));
+  return c ? c.name : cid;
+}
+
+function renderHistory(){
+  if(!HV_VERSIONS.length){
+    $("hvTimeline").innerHTML = `<div class="hv-empty">暂无历史版本。新增、编辑、删除记录后会自动留存版本。</div>`;
+    $("hvPreview").innerHTML = "";
+    $("hvRollbackBtn").disabled = true;
+    return;
+  }
+  $("hvTimeline").innerHTML = HV_VERSIONS.map(v=>{
+    const label = HV_ACTION_LABEL[v.action]||v.action;
+    const cls = HV_ACTION_CLS[v.action]||"hv-update";
+    let summary;
+    if(v.action==="create"){
+      summary = `<span class="hv-sum">新增记录</span>`;
+    }else if(v.action==="delete"){
+      summary = `<span class="hv-sum">记录已删除，可恢复</span>`;
+    }else{
+      const diffs = hvFieldDiffs(v.before, v.after).slice(0,4);
+      summary = diffs.length ? diffs.map(d=>`<span class="hv-sum">${esc(hvColName(d.col))}</span>`).join("")
+        : `<span class="hv-sum">内容调整</span>`;
+    }
+    const sel = HV_SELECTED && HV_SELECTED.id===v.id ? " selected" : "";
+    return `<div class="hv-item${sel}" data-vid="${v.id}" onclick="selectVersion(${v.id})">
+      <div class="hv-item-head"><span class="hv-tag ${cls}">${label}</span><span class="hv-time">${esc(v.ts||"")}</span></div>
+      <div class="hv-item-meta">操作人：${esc(v.actor||"")}</div>
+      <div class="hv-item-diff">${summary}</div>
+    </div>`;
+  }).join("");
+  renderPreview();
+}
+function selectVersion(vid){
+  HV_SELECTED = HV_VERSIONS.find(v=>v.id===vid)||null;
+  renderHistory();
+}
+
+function renderPreview(){
+  const box = $("hvPreview");
+  if(!HV_SELECTED){
+    box.innerHTML = `<div class="hv-empty">从左侧选择一个版本查看对比预览。</div>`;
+    $("hvRollbackBtn").disabled = true;
+    return;
+  }
+  const snap = HV_SELECTED.snapshot||{};
+  const cur = HV_CURRENT;
+  const rows = COLS.map(c=>{
+    const cid = String(c.id);
+    const oldVal = cur ? (cur[cid] ?? "") : "";
+    const newVal = snap[cid] ?? "";
+    const changed = String(oldVal) !== String(newVal);
+    const oldHtml = oldVal==="" ? `<span class="hv-none">空</span>` : esc(String(oldVal));
+    const newHtml = newVal==="" ? `<span class="hv-none">空</span>` : esc(String(newVal));
+    const oldCls = changed ? "hv-cell hv-old" : "hv-cell";
+    const newCls = changed ? "hv-cell hv-new" : "hv-cell";
+    return `<div class="hv-row${changed?" changed":""}">
+      <div class="hv-col">${esc(c.name)}</div>
+      <div class="${oldCls}">${oldHtml}</div>
+      <div class="hv-arrow">→</div>
+      <div class="${newCls}">${newHtml}</div>
+    </div>`;
+  }).join("");
+  const deletedNote = !cur ? `<div class="hv-note hv-note-del">该记录当前已被删除，回退将按此版本内容恢复记录。</div>` : "";
+  box.innerHTML = `<div class="hv-preview-head">预览：当前记录 → 所选版本（${esc(HV_SELECTED.ts||"")}）</div>${deletedNote}<div class="hv-rows">${rows}</div>`;
+  $("hvRollbackBtn").disabled = false;
+}
+
+async function confirmRollback(){
+  if(!HV_SELECTED) return;
+  const ok = await uiConfirm("确认回退", "确定将当前记录回退到所选版本吗？回退后仍可再次从历史版本恢复。", true, "确认回退");
+  if(!ok) return;
+  try{
+    const r = await fetch("/api/records/"+encodeURIComponent(HV_RID)+"/rollback",{
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({version_id:HV_SELECTED.id, board_id:CUR_BOARD_ID})
+    });
+    const d = await r.json();
+    if(d.ok){ toast(d.msg||"回退成功","ok"); closeHistory(); loadRecords(); }
+    else toast(d.msg||"回退失败","warn");
+  }catch(e){ toast("回退失败："+e,"warn"); }
+}
+
 // ---------- 视图切换 ----------
 function applySettingsRole(){
   const isAdmin = ME.role==="admin";
@@ -4139,6 +4328,7 @@ function applySettingsRole(){
   $("adminCloudBackupBlock").style.display = isAdmin ? "" : "none";
   $("adminHttpsBlock").style.display = isAdmin ? "" : "none";
   $("adminRowDisplayBlock").style.display = isAdmin ? "" : "none";
+  $("historyBlock").style.display = isAdmin ? "" : "none";
   document.querySelectorAll("#settingsView .pref-save").forEach(b=>{ b.style.display = isAdmin ? "" : "none"; });
   document.querySelectorAll("#settingsView input,#settingsView select,#settingsView textarea").forEach(el=>{
     if(el.closest("#adminUserBlock") || el.closest("#adminBackupBlock") || el.closest("#adminLocalBackupBlock") || el.closest("#adminCloudBackupBlock") || el.closest("#adminHttpsBlock")) return;
@@ -4426,7 +4616,7 @@ async function confirmExport(){
 }
 
 // ---------- 导出格式设置 ----------
-let exportSettings = null, wmSettings = null, titleSettings = null, pdfLayout = null, httpsSettings = null, storageSettings = null, insertPos = null, extraSans = null;
+let exportSettings = null, wmSettings = null, titleSettings = null, pdfLayout = null, httpsSettings = null, storageSettings = null, insertPos = null, extraSans = null, historySettings = null;
 async function loadExportSettings(){
   try{
     const r = await fetch("/api/settings");
@@ -4440,6 +4630,7 @@ async function loadExportSettings(){
       extraSans = d.settings.extra_sans || {};
       storageSettings = d.settings.storage || {};
       insertPos = d.settings.insert_position || {};
+      historySettings = d.settings.history || {retention_days: 30};
       colWidths = d.settings.col_widths || {};
       rowDisplay = d.settings.row_display || {max_lines: 0, h_align: "left", v_align: "center", indent: 0};
       detailLayout = d.settings.detail_layout || {mode: "column"};
@@ -4457,6 +4648,9 @@ function fillSettingsForm(){
     $("setWrap").checked = !!exportSettings.wrap_text;
     $("setFont").value = exportSettings.font_name || "微软雅黑";
     $("setFontSize").value = exportSettings.font_size || 11;
+  }
+  if(historySettings){
+    $("historyRetention").value = historySettings.retention_days ?? 30;
   }
   if(wmSettings){
     $("setWmEnabled").checked = !!wmSettings.enabled;
@@ -4552,6 +4746,19 @@ async function saveStorage(){
       await fetch("/api/restart",{method:"POST"}).catch(()=>{});
       setTimeout(()=>location.reload(), 1500);
     }
+  }catch(e){ toast("保存失败："+e,"err"); }
+}
+
+async function saveHistorySetting(){
+  let days = parseInt($("historyRetention").value, 10);
+  if(isNaN(days)) days = 30;
+  days = Math.max(0, Math.min(3650, days));
+  try{
+    const r = await fetch("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({history:{retention_days:days}})});
+    const d = await r.json();
+    if(!d.ok){ toast(d.msg||"保存失败","err"); return; }
+    historySettings = {retention_days: days};
+    toast("历史版本设置已保存","ok");
   }catch(e){ toast("保存失败："+e,"err"); }
 }
 
