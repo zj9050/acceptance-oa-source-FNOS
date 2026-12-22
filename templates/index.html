@@ -163,6 +163,17 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .settings-grid{column-count:3;column-gap:9px}
 .setting-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:11px 12px 10px;box-shadow:var(--shadow);min-width:0;display:inline-block;width:100%;break-inside:avoid;margin-bottom:9px}
 .setting-card.wide{column-span:all;display:block}
+/* 账号管理 + 权限矩阵 左右并排 */
+.auth-pair{column-span:all;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:9px;margin-bottom:9px;align-items:start}
+.auth-pair .setting-card{margin-bottom:0;display:flex;flex-direction:column}
+.auth-pair .table-card{flex:1 1 auto}
+#adminUserBlock table{table-layout:fixed}
+#adminUserBlock th:nth-child(1),#adminUserBlock td:nth-child(1){width:42%;text-align:left}
+#adminUserBlock th:nth-child(2),#adminUserBlock td:nth-child(2){width:30%;text-align:center}
+#adminUserBlock th:nth-child(3),#adminUserBlock td:nth-child(3){width:28%;text-align:right}
+#adminUserBlock td{vertical-align:middle}
+#adminUserBlock .role-select{margin:0 auto}
+#adminUserBlock .row-actions{justify-content:flex-end}
 .setting-card .section-title{font-size:14px;margin-bottom:1px}
 .setting-card .hint{margin-top:3px;margin-bottom:7px;line-height:1.45}
 .setting-card .field{margin-bottom:9px}
@@ -229,7 +240,7 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
   .bk-history .bk-h-row{gap:6px 8px;padding:7px 10px}
 }
 @media (max-width:1280px){.settings-grid{column-count:2}.setting-card .cw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:900px){.settings-grid{column-count:1}.setting-card .cw-grid{grid-template-columns:repeat(1,minmax(0,1fr))}}
+@media (max-width:900px){.settings-grid{column-count:1}.setting-card .cw-grid{grid-template-columns:repeat(1,minmax(0,1fr))}.auth-pair{grid-template-columns:1fr}}
 
 /* 筛选条 */
 .filter-bar{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:22px 18px 16px;box-shadow:var(--shadow);margin-bottom:14px;flex:none}
@@ -911,6 +922,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
+      <div class="auth-pair">
       <div class="setting-card" id="adminUserBlock" data-group="auth">
         <div class="section-title">账号与权限管理</div>
         <div class="user-toolbar">
@@ -936,6 +948,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         <div class="filter-actions" style="margin-top:8px">
           <button class="btn sm" onclick="saveGrants()">保存授权</button>
         </div>
+      </div>
       </div>
 
       <div class="setting-card" id="adminBackupBlock" data-group="backup">
