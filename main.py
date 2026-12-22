@@ -1000,12 +1000,44 @@ def logout():
 @app.route("/api/me")
 @login_required
 def me():
+    u = session["user"]
     ds = get_settings().get("default_sort") or {"col": "", "dir": ""}
-    return jsonify({"ok": True, "user": session["user"], "can_edit": can_edit(),
-                    "boards": _visible_boards_payload(),
-                    "board": _current_board_payload(),
-                    "last_board_id": _safe_last_board(),
-                    "default_sort": ds})
+    # 单次连接取齐可见数据表、最近使用表与表名，避免重复开连接 / 重复遍历授权列表
+    conn = db()
+    try:
+        boards_rows = _list_boards_rows(conn)
+        uid = u.get("id") or _user_id_by_name(u.get("username"))
+        last_id = None
+        grant_map = {}
+        if uid is not None:
+            row = conn.execute("SELECT last_board_id FROM users WHERE id=?", (uid,)).fetchone()
+            last_id = row["last_board_id"] if row else None
+            for g in conn.execute("SELECT board_id, perm FROM grants WHERE user_id=?", (uid,)):
+                grant_map[g["board_id"]] = g["perm"]
+        role = u.get("role")
+        boards = []
+        visible_ids = set()
+        for b in boards_rows:
+            if role == "admin":
+                perm = "edit"
+            else:
+                gp = grant_map.get(b["id"])
+                perm = gp if gp in PERMS else ("edit" if role == "editor" else "read")
+            if perm == "none":
+                continue
+            boards.append({"id": b["id"], "name": b["name"], "perm": perm})
+            visible_ids.add(b["id"])
+        last_board_id = last_id if last_id in visible_ids else None
+        board_name = None
+        if last_board_id is not None:
+            br = get_board(conn, last_board_id)
+            board_name = br["name"] if br else None
+    finally:
+        conn.close()
+    board = {"name": board_name} if board_name else dict(BOARD_DEFAULTS)
+    return jsonify({"ok": True, "user": u, "can_edit": can_edit(),
+                    "boards": boards, "board": board,
+                    "last_board_id": last_board_id, "default_sort": ds})
 
 
 @app.route("/api/boards/active", methods=["POST"])
@@ -3787,10 +3819,10 @@ if __name__ == "__main__":
     if https_enabled:
         try:
             ensure_ca_signed()
-            app.run(host="0.0.0.0", port=_listen_port(), debug=False,
+            app.run(host="0.0.0.0", port=_listen_port(), debug=False, threaded=True,
                     ssl_context=(CERT_PATH, KEY_PATH))
         except Exception as e:
             print(f"[启动] HTTPS 初始化失败，回退 HTTP：{e}", file=sys.stderr)
-            app.run(host="0.0.0.0", port=_listen_port(), debug=False)
+            app.run(host="0.0.0.0", port=_listen_port(), debug=False, threaded=True)
     else:
-        app.run(host="0.0.0.0", port=_listen_port(), debug=False)
+        app.run(host="0.0.0.0", port=_listen_port(), debug=False, threaded=True)

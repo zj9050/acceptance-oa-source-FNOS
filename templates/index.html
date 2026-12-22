@@ -1734,6 +1734,8 @@ function buildQuery(){
 async function loadRecords(){
   try{
     const seq = ++_loadSeq;
+    // 列宽/行显示/详情布局设置会话内只拉一次，与 records 并行发出，避免 records 回来后再串行等待
+    const settingsP = loadColWidths();
     const r = await fetch("/api/records?"+buildQuery().toString(), {cache:"no-store"});
     const d = await r.json();
     if(seq !== _loadSeq) return; // 旧请求响应丢弃，避免覆盖新排序/筛选结果
@@ -1774,7 +1776,7 @@ async function loadRecords(){
     refreshPendingBar();
     renderEmptyState();
     renderAddRow();
-    await loadColWidths();
+    await settingsP;
     computeColWidths();
     applyFilter();
   }catch(e){ toast("加载失败："+e,"err"); }
