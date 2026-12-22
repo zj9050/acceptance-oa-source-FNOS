@@ -3108,7 +3108,8 @@ function yearOptions(cid){
   const fac = SERVER_FACETS[cid] || [];
   let years = fac.map(x=>(x.k||"").slice(0,4)).filter(Boolean);
   if(!years.length) years = ALL.map(r=>(r.dk[cid]||"").slice(0,4)).filter(Boolean);
-  return [...new Set(years)].sort();
+  // 年份倒序：最新年份在最前，依次往后
+  return [...new Set(years)].sort((a,b)=>+b-+a);
 }
 function lastDayOf(y,m){ return new Date(+y, +m, 0).getDate(); }
 function buildDateStr(y,m,d,edge){
