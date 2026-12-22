@@ -475,7 +475,7 @@ tbody tr.row-checked:hover td.col-act{background:#cfe5e0}
 .pager-jump{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px}
 .pager-jump input{width:52px;height:28px;border:1px solid var(--line);border-radius:6px;padding:0 6px;font-size:12.5px;text-align:center}
 #pgPrev:disabled,#pgNext:disabled{opacity:.4;cursor:not-allowed}
-.row-check{width:16px;height:16px;accent-color:var(--primary);cursor:pointer}
+.row-check{width:16px;height:16px;cursor:pointer}
 
 /* 隐藏列标签 / 右键菜单 */
 .col-hiddenmark{min-width:60px;max-width:220px}
@@ -630,7 +630,7 @@ th.drag-right{box-shadow:inset -3px 0 0 var(--primary)}
 .filter-pop .pop-list{max-height:260px;overflow:auto;padding:4px 0}
 .pop-item{display:flex;align-items:center;gap:8px;padding:7px 12px;font-size:13px}
 .pop-item:hover{background:#f5f7fa}
-.pop-item input[type=checkbox]{width:15px;height:15px;flex:none;accent-color:var(--primary);cursor:pointer}
+.pop-item input[type=checkbox]{flex:none;cursor:pointer}
 .pop-item .val{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pop-item .cnt{color:var(--muted-2);font-size:12px}
 .pop-trunc{padding:8px 12px;font-size:12px;color:var(--muted-2);border-top:1px solid var(--line-soft);line-height:1.5}
@@ -712,10 +712,14 @@ th.drag-right{box-shadow:inset -3px 0 0 var(--primary)}
 .form-grid select{height:42px}
 
 /* 复选框 / 单选 / 滑块：统一主题色、尺寸与对齐 */
-input[type=checkbox]{appearance:none;-webkit-appearance:none;width:14px;height:14px;padding:0;margin:0;box-sizing:border-box;border:1px solid var(--line);border-radius:6px;background:#fff;flex:none;cursor:pointer;vertical-align:-2px;position:relative;transition:background-color .2s cubic-bezier(.645,.045,.355,1),border-color .2s cubic-bezier(.645,.045,.355,1)}
-input[type=checkbox]:hover{border-color:var(--primary)}
-input[type=checkbox]:checked{background:var(--primary);border-color:var(--primary)}
-input[type=checkbox]:checked::after{content:"";position:absolute;left:4px;top:1.5px;width:4px;height:8px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+input[type=checkbox]{appearance:none;-webkit-appearance:none;width:16px;height:16px;padding:0;margin:0;box-sizing:border-box;border:1.5px solid var(--line);border-radius:5px;background:#fff;flex:none;cursor:pointer;vertical-align:-2px;position:relative;transition:background-color .18s cubic-bezier(.645,.045,.355,1),border-color .18s cubic-bezier(.645,.045,.355,1),box-shadow .18s cubic-bezier(.645,.045,.355,1)}
+input[type=checkbox]:hover{border-color:var(--primary);background:var(--primary-soft)}
+input[type=checkbox]:focus-visible{outline:none;box-shadow:0 0 0 3px var(--primary-soft)}
+input[type=checkbox]:checked{background:linear-gradient(135deg,var(--primary) 0%,var(--primary-2) 100%);border-color:var(--primary);box-shadow:0 2px 6px rgba(14,124,102,.28)}
+input[type=checkbox]:checked::after{content:"";position:absolute;left:5px;top:2px;width:4.5px;height:9px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg) scale(1);animation:chk-pop .18s cubic-bezier(.34,1.56,.64,1)}
+input[type=checkbox]:indeterminate{background:linear-gradient(135deg,var(--primary) 0%,var(--primary-2) 100%);border-color:var(--primary);box-shadow:0 2px 6px rgba(14,124,102,.28)}
+input[type=checkbox]:indeterminate::after{content:"";position:absolute;left:3.5px;top:50%;width:9px;height:2px;border-radius:2px;background:#fff;transform:translateY(-50%)}
+@keyframes chk-pop{0%{transform:rotate(45deg) scale(.4)}100%{transform:rotate(45deg) scale(1)}}
 input[type=radio]{appearance:none;-webkit-appearance:none;width:14px;height:14px;padding:0;margin:0;box-sizing:border-box;border:1px solid var(--line);border-radius:50%;background:#fff;flex:none;cursor:pointer;vertical-align:-2px;position:relative;transition:background-color .2s cubic-bezier(.645,.045,.355,1),border-color .2s cubic-bezier(.645,.045,.355,1)}
 input[type=radio]:hover{border-color:var(--primary)}
 input[type=radio]:checked{border-color:var(--primary)}
@@ -2716,19 +2720,18 @@ async function resetColWidths(){
   }catch(e){ toast("操作失败："+e,"err"); }
 }
 
-function headChk(){
+function headChk(checked){
   if(!canEditNow()) return "";
-  const ids = viewRows.map(r=>r.id);
-  const n = ids.length, hit = ids.filter(id=>selectedIds.has(id)).length;
-  const checked = n>0 && hit===n;
-  const ind = hit>0 && hit<n;
-  return `<input type="checkbox" class="row-check" ${checked?"checked":""} ${ind?"indeterminate":""} onclick="event.stopPropagation();toggleHeadCheck(this)">`;
+  return `<input type="checkbox" class="row-check" ${checked?"checked":""} onclick="event.stopPropagation();toggleHeadCheck(this)">`;
 }
 function renderHead(){
   const tr = $("headRow");
+  const ids = viewRows.map(r=>r.id);
+  const n = ids.length, hit = ids.filter(id=>selectedIds.has(id)).length;
+  const headChecked = n>0 && hit===n, headInd = hit>0 && hit<n;
   const fullCol = sel && sel.r1===0 && sel.r2===viewRows.length-1;
   const inCol = c => fullCol && c>=sel.c1 && c<=sel.c2;
-  let html = `<th class="col-idx" data-col="0"><span class="th-inner">${headChk()}<span class="th-label">#</span></span></th>`;
+  let html = `<th class="col-idx" data-col="0"><span class="th-inner">${headChk(headChecked)}<span class="th-label">#</span></span></th>`;
   COLS.forEach((c, i)=>{
     if(isHidden(c.id)) return;
     const sortable = true;
@@ -2765,6 +2768,8 @@ function renderHead(){
   }
   if(canEditNow()) html += `<th class="col-act">操作</th>`;
   tr.innerHTML = html;
+  const hc = tr.querySelector('input.row-check');
+  if(hc) hc.indeterminate = headInd;
 }
 
 function selColumn(c){
