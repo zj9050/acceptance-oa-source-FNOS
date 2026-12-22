@@ -253,7 +253,7 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .pending-empty{color:var(--muted-2);font-size:13px;text-align:center;padding:26px 0}
 #specialFilter{height:38px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:13px;color:var(--text)}
 @media print{
-  .topbar,.filter-bar,.sidebar,#backTop,.col-act,.row-act,#btnCols,#btnBulkDel,#btnAudit,#btnImport,#btnNew,#printBtn,.add-row{display:none !important}
+  .topbar,.filter-bar,.sidebar,#backTop,.col-act,.row-act,#btnCols,#btnBulkDel,#btnAudit,#btnImport,#btnNew,#btnSaveGap,#printBtn,.add-row{display:none !important}
   body{background:#fff !important}
   .wrap,.table-card{overflow:visible !important;box-shadow:none !important;border:none !important;flex:none !important}
   table{min-width:0 !important}
@@ -717,6 +717,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
           <button class="btn ghost" id="btnCols" onclick="openColumnsModal()">列管理</button>
           <button class="btn ghost" id="btnBulkDel" onclick="bulkDelete()">批量删除</button>
           <button class="btn ghost" id="btnAudit" onclick="openAudit()">操作日志</button>
+          <button class="btn ghost" id="btnSaveGap" title="将当前各列宽度保存为所有账号的默认列宽" onclick="saveCurrentColWidths()">保存当前间距</button>
           <span class="stat" id="stat"></span>
         </div>
       </div>
@@ -1812,7 +1813,7 @@ function enterApp(){
   const map = {admin:["超级管理员","admin"], editor:["编辑员","editor"], viewer:["普通用户","viewer"]};
   tag.textContent = map[ME.role][0];
   tag.className = "role-tag "+map[ME.role][1];
-  if(!isAdmin()){ $("btnCols").style.display="none"; $("btnAudit").style.display="none"; }
+  if(!isAdmin()){ $("btnCols").style.display="none"; $("btnAudit").style.display="none"; $("btnSaveGap").style.display="none"; }
   renderTabs();
   applyPermVisibility();
   applySettingsRole();
@@ -2416,6 +2417,17 @@ async function persistColWidths(){
     await fetch("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({col_widths:colWidths})});
   }catch(e){}
+}
+// 工具栏：把当前各列宽保存为所有账号的默认列宽（仅管理员）
+async function saveCurrentColWidths(){
+  const widths = colWidthPayload();
+  try{
+    const r = await fetch("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({col_widths:widths})});
+    const d = await r.json();
+    if(d.ok){ colWidths = widths; renderColWidths(); }
+    toast(d.msg || "当前列宽已保存，对所有账号生效", d.ok ? "ok" : "err");
+  }catch(e){ toast("保存失败："+e,"err"); }
 }
 function renderColWidths(){
   const box = $("colWidthRows"); if(!box) return;
