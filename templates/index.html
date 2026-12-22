@@ -161,6 +161,9 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .setting-tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
 .setting-card.group-hidden{display:none!important}
 .settings-grid{column-count:3;column-gap:9px}
+.export-grid{column-span:all;display:flex;gap:9px;align-items:flex-start;margin-bottom:9px}
+.export-col{flex:1;min-width:0;display:flex;flex-direction:column;gap:9px}
+.export-grid .setting-card{margin-bottom:0}
 .setting-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:11px 12px 10px;box-shadow:var(--shadow);min-width:0;display:inline-block;width:100%;break-inside:avoid;margin-bottom:9px}
 .setting-card.wide{column-span:all;display:block}
 /* 账号与数据表权限 合并表 */
@@ -192,7 +195,7 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .setting-card .wm-panel{gap:12px;flex-direction:column}
 .setting-card .wm-controls{gap:9px;min-width:0}
 .setting-card .wm-preview{width:100%}
-.setting-card .wm-preview img{max-height:200px;object-fit:contain}
+.setting-card .wm-preview img{max-height:320px;object-fit:contain}
 .setting-card .cw-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}
 .setting-card .table-card{max-width:none}
 .setting-card .table-card table{min-width:0}
@@ -241,8 +244,8 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 @media (max-width:900px){
   .bk-history .bk-h-row{gap:6px 8px;padding:7px 10px}
 }
-@media (max-width:1280px){.settings-grid{column-count:2}.setting-card .cw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:900px){.settings-grid{column-count:1}.setting-card .cw-grid{grid-template-columns:repeat(1,minmax(0,1fr))}}
+@media (max-width:1280px){.settings-grid{column-count:2}.export-grid{flex-wrap:wrap}.export-col{flex:1 1 45%}.setting-card .cw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:900px){.settings-grid{column-count:1}.export-col{flex:1 1 100%}.setting-card .cw-grid{grid-template-columns:repeat(1,minmax(0,1fr))}}
 
 /* 筛选条 */
 .filter-bar{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:22px 18px 16px;box-shadow:var(--shadow);margin-bottom:14px;flex:none}
@@ -887,6 +890,8 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
+      <div class="export-grid">
+      <div class="export-col">
       <div class="setting-card" data-group="export">
         <div class="section-title">导出 Excel 格式</div>
         <div class="hint">设置导出文件的默认排版，保存后对所有账号的导出文件生效。</div>
@@ -955,6 +960,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         <div class="filter-actions" style="margin-top:8px">
           <button class="btn pref-save" onclick="saveExportSettings()">保存</button>
         </div>
+      </div>
       </div>
 
       <div class="setting-card wide" id="adminUserBlock" data-group="auth">
@@ -1076,11 +1082,11 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
+      <div class="export-col">
       <div class="setting-card" id="watermarkBlock" data-group="export">
         <div class="section-title">PDF 水印</div>
-        <div class="hint">文本或图片水印，可设置字体、角度、不透明度、比例、多行排版与对齐位置，右侧实时预览。</div>
-        <div class="wm-panel">
-          <div class="wm-controls">
+        <div class="hint">文本或图片水印，可设置字体、角度、不透明度、比例、多行排版与对齐位置，预览见右侧面板。</div>
+        <div class="wm-controls">
             <span class="chk-inline full"><input type="checkbox" id="setWmEnabled" onchange="refreshWmPreview()"> 启用水印</span>
 
             <div class="wm-src-row">
@@ -1172,18 +1178,24 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
               </div>
             </div>
           </div>
-          <div class="wm-preview">
-            <div class="hint">预览</div>
-            <img id="setWmPreview" alt="水印预览">
-          </div>
-        </div>
         <div class="filter-actions" style="margin-top:8px">
           <button class="btn pref-save" onclick="saveExportSettings()">保存水印设置</button>
         </div>
       </div>
       </div>
+      <div class="export-col">
+      <div class="setting-card" id="wmPreviewBlock" data-group="export">
+        <div class="section-title">水印预览</div>
+        <div class="hint">按当前水印设置实时预览效果。</div>
+        <div class="wm-preview">
+          <img id="setWmPreview" alt="水印预览">
+        </div>
+      </div>
+      </div>
+      </div>
     </div>
   </div>
+</div>
 </div>
 
 <!-- 编辑弹窗 -->
