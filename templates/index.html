@@ -154,6 +154,12 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 #settingsView{flex:1;min-height:0;overflow:auto}
 
 /* 设置页：瀑布流紧凑卡片 */
+/* 设置页：分组子标签 */
+.setting-tabs{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--line);margin-bottom:10px}
+.setting-tab{appearance:none;background:none;border:none;border-bottom:2px solid transparent;padding:7px 13px;font-size:13px;color:var(--muted-2);cursor:pointer;border-radius:6px 6px 0 0}
+.setting-tab:hover{color:var(--text)}
+.setting-tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
+.setting-card.group-hidden{display:none!important}
 .settings-grid{column-count:3;column-gap:9px}
 .setting-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:11px 12px 10px;box-shadow:var(--shadow);min-width:0;display:inline-block;width:100%;break-inside:avoid;margin-bottom:9px}
 .setting-card.wide{column-span:all;display:block}
@@ -747,8 +753,15 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
   <!-- 设置视图 -->
   <div id="settingsView" style="display:none">
     <div class="wrap">
+      <div class="setting-tabs" id="settingTabs">
+        <button type="button" class="setting-tab active" data-group="auth" onclick="switchSettingTab('auth')">账号与权限</button>
+        <button type="button" class="setting-tab" data-group="display" onclick="switchSettingTab('display')">界面与显示</button>
+        <button type="button" class="setting-tab" data-group="export" onclick="switchSettingTab('export')">导出与打印</button>
+        <button type="button" class="setting-tab" data-group="backup" onclick="switchSettingTab('backup')">备份与存储</button>
+        <button type="button" class="setting-tab" data-group="security" onclick="switchSettingTab('security')">安全访问</button>
+      </div>
       <div class="settings-grid">
-      <div class="setting-card" id="adminHttpsBlock">
+      <div class="setting-card" id="adminHttpsBlock" data-group="security">
         <div class="section-title">HTTPS 安全访问（图片复制到剪贴板）</div>
         <div class="hint">浏览器仅在 HTTPS 安全环境下开放「图片直接复制到剪贴板」能力；HTTP 局域网访问时，图片复制只能退化为复制文件名。启用 HTTPS 后由内网根证书自动签发访问证书；首次在本机或局域网其他电脑访问前，请先下载并导入下方根证书（放入「受信任的根证书颁发机构」），导入后浏览器即不再提示证书不安全。</div>
         <div class="filter-actions">
@@ -766,7 +779,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card">
+      <div class="setting-card" data-group="display">
         <div class="section-title">新增 / 导入数据位置</div>
         <div class="hint">设置手动新增记录以及 Excel 导入的数据追加到现有表格的位置。</div>
         <div class="field">
@@ -781,7 +794,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card">
+      <div class="setting-card" data-group="display">
         <div class="section-title">记录详情页布局</div>
         <div class="hint">设置双击记录打开的详情弹窗中，字段名与内容的排列方式；保存后对所有账号生效。</div>
         <div class="field">
@@ -796,7 +809,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card" id="adminRowDisplayBlock">
+      <div class="setting-card" id="adminRowDisplayBlock" data-group="display">
         <div class="section-title">表格行内容显示</div>
         <div class="hint">设置每条记录在表格中最多显示的行数，以及表头与表内文字的对齐方式；保存后对所有账号生效。填 0 表示不限制行数。</div>
         <div class="field">
@@ -827,7 +840,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card">
+      <div class="setting-card" data-group="export">
         <div class="section-title">导出 Excel 格式</div>
         <div class="hint">设置导出文件的默认排版，保存后对所有账号的导出文件生效。</div>
         <div class="filter-actions" style="gap:24px;margin-top:0;margin-bottom:8px">
@@ -849,7 +862,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card">
+      <div class="setting-card" data-group="export">
         <div class="section-title">PDF 版式与字体</div>
         <div class="hint">设置导出 PDF 的纸张方向、字体、粗细、字号与单元格对齐方式，保存后对所有账号的 PDF 导出生效。</div>
         <div class="form-grid">
@@ -886,7 +899,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card">
+      <div class="setting-card" data-group="export">
         <div class="section-title">PDF 标题</div>
         <div class="hint">显示在 PDF 报表首页顶部的标题，可自定义。</div>
         <div class="form-grid">
@@ -897,7 +910,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card" id="adminUserBlock">
+      <div class="setting-card" id="adminUserBlock" data-group="auth">
         <div class="section-title">账号与权限管理</div>
         <div class="user-toolbar">
           <button class="btn sm" onclick="openUserNew()">新增账号</button>
@@ -910,7 +923,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card" id="adminGrantBlock">
+      <div class="setting-card" id="adminGrantBlock" data-group="auth">
         <div class="section-title">按数据表分配权限</div>
         <div class="hint">为每个账号在各数据表上单独设置「不可见 / 只读 / 可编辑」；超级管理员对所有数据表默认可编辑，无需配置。未单独配置时，按账号角色回退（编辑员可编辑、普通用户只读）。</div>
         <div class="table-card" style="margin-top:8px;overflow-x:auto">
@@ -924,7 +937,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card" id="adminBackupBlock">
+      <div class="setting-card" id="adminBackupBlock" data-group="backup">
         <div class="section-title">数据备份与恢复</div>
         <div class="hint">完整备份包含全部记录、账号与列配置；更换飞牛或重装 Docker 后，用「一键导入」选择备份 zip 即可还原全部数据。</div>
         <div class="field">
@@ -942,7 +955,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card" id="adminLocalBackupBlock">
+      <div class="setting-card" id="adminLocalBackupBlock" data-group="backup">
         <div class="section-title">本地自动备份</div>
         <div class="hint">按设定时间自动把数据库与附件备份到本地目录；全量备份打包全部附件，增量备份仅打包上次备份之后新增 / 改动的附件，数据库每次都做完整快照。</div>
         <div class="bk-row">
@@ -966,7 +979,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card" id="adminCloudBackupBlock">
+      <div class="setting-card" id="adminCloudBackupBlock" data-group="backup">
         <div class="section-title">云备份</div>
         <div class="hint">每日自动把全量备份上传到云存储并按份数保留。当前已完整接入 WebDAV（自建 NAS / 坚果云等）；阿里云盘、百度网盘、OneDrive 需开放平台凭证，暂未启用。</div>
         <div class="bk-row">
@@ -1006,7 +1019,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card" id="colWidthBlock">
+      <div class="setting-card" id="colWidthBlock" data-group="display">
         <div class="section-title">表格列宽</div>
         <div class="hint">为每一列设置固定显示宽度（60–600 px），保存后对所有账号的表格生效；留空由系统自动分配。也可直接在表头拖拽分隔线调整，管理员拖拽结果会自动保存。</div>
         <div id="colWidthRows" class="cw-grid"></div>
@@ -1016,7 +1029,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="setting-card" id="watermarkBlock">
+      <div class="setting-card" id="watermarkBlock" data-group="export">
         <div class="section-title">PDF 水印</div>
         <div class="hint">文本或图片水印，可设置字体、角度、不透明度、比例、多行排版与对齐位置，右侧实时预览。</div>
         <div class="wm-panel">
@@ -1803,6 +1816,7 @@ function enterApp(){
   renderTabs();
   applyPermVisibility();
   applySettingsRole();
+  refreshSettingTabs();
   loadHidden();
   if(defaultSort && defaultSort.col){
     sortState = {col:String(defaultSort.col), dir: defaultSort.dir==="desc" ? "desc" : "asc"};
@@ -4116,6 +4130,35 @@ function applySettingsRole(){
   });
 }
 
+// ---------- 设置页分组子标签 ----------
+const SETTING_TAB_GROUPS = ["auth","display","export","backup","security"];
+let CURRENT_SETTING_TAB = "auth";
+function switchSettingTab(key){
+  CURRENT_SETTING_TAB = key;
+  document.querySelectorAll("#settingTabs .setting-tab").forEach(b=>{
+    b.classList.toggle("active", b.dataset.group===key);
+  });
+  document.querySelectorAll("#settingsView .setting-card").forEach(card=>{
+    card.classList.toggle("group-hidden", card.dataset.group!==key);
+  });
+}
+function refreshSettingTabs(){
+  SETTING_TAB_GROUPS.forEach(g=>{
+    const cards = document.querySelectorAll('#settingsView .setting-card[data-group="'+g+'"]');
+    const anyVisible = [...cards].some(c=> c.style.display!=="none");
+    const btn = document.querySelector('#settingTabs .setting-tab[data-group="'+g+'"]');
+    if(btn) btn.style.display = anyVisible ? "" : "none";
+  });
+  const curBtn = document.querySelector('#settingTabs .setting-tab[data-group="'+CURRENT_SETTING_TAB+'"]');
+  const curVisible = curBtn && curBtn.style.display!=="none";
+  if(!curVisible){
+    const first = [...document.querySelectorAll("#settingTabs .setting-tab")].find(b=>b.style.display!=="none");
+    if(first) switchSettingTab(first.dataset.group);
+  }else{
+    switchSettingTab(CURRENT_SETTING_TAB);
+  }
+}
+
 function showView(v){
   const isList = v==="list";
   $("listWrap").style.display = isList ? "flex" : "none";
@@ -4124,6 +4167,7 @@ function showView(v){
   $("navSettings").style.display = isList ? "" : "none";
   if(!isList){
     applySettingsRole();
+    refreshSettingTabs();
     if(ME.role==="admin"){ loadUsers(); loadGrants(); }
     loadExportSettings();
   }
