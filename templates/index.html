@@ -567,6 +567,7 @@ th.drag-right{box-shadow:inset -3px 0 0 var(--primary)}
 .hv-cl-body{flex:1;min-width:0}
 .hv-cl-line{font-size:13px;color:var(--text)}
 .hv-cl-line b{font-weight:600}
+.hv-cl-rec{font-size:12px;color:var(--muted-2);font-family:ui-monospace,monospace}
 .hv-cl-time{font-size:12px;color:var(--muted-2);margin-top:2px}
 .hv-sum{font-size:11.5px;color:var(--muted);background:var(--line-soft);border-radius:6px;padding:1px 6px}
 
@@ -868,6 +869,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
           <button class="btn ghost" id="btnCols" onclick="openColumnsModal()">列管理</button>
           <button class="btn ghost" id="btnBulkDel" onclick="bulkDelete()">批量删除</button>
           <button class="btn ghost" id="btnAudit" onclick="openAudit()">操作日志</button>
+          <button class="btn ghost" id="btnBoardHistory" onclick="openBoardHistory()">历史版本</button>
           <button class="btn ghost" id="btnSaveGap" title="将当前各列宽度保存为所有账号的默认列宽" onclick="saveCurrentColWidths()">保存当前间距</button>
         </div>
       </div>
@@ -1322,7 +1324,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
     <div class="modal-head"><h3 id="detailTitle">记录详情</h3><button class="close-x" onclick="closeDetail()">×</button></div>
     <div class="modal-body"><div id="detailBody" class="detail-list"></div></div>
     <div class="modal-foot">
-      <button class="btn ghost" id="detailHistoryBtn" style="display:none" onclick="openHistory(detailRecId)">历史版本</button>
+      <button class="btn ghost" id="detailHistoryBtn" style="display:none" onclick="openHistory(detailRecId)">协作记录</button>
       <button class="btn ghost" onclick="closeDetail()">关闭</button>
     </div>
   </div>
@@ -4393,10 +4395,18 @@ async function openAudit(){
 }
 function closeAudit(){ $("auditMask").classList.remove("show"); }
 
-// ---------- 历史版本 / 回退（WPS 式单栏卡片流） ----------
+// ---------- 历史版本（表级整表回退） / 协作记录 ----------
 let detailRecId = null;
-let HV_RID = null, HV_VERSIONS = [], HV_CURRENT = null, HV_SELECTED = null, HV_TAB = "versions", HV_RENAME_VID = null;
-const HV_ACTION_LABEL = {create:"新增", update:"编辑", delete:"删除", rollback:"回退", restore:"恢复"};
+let HV_MODE = "board";            // board=表级版本流；record=单条记录协作轨迹
+let HV_RID = null;
+let HV_VERSIONS = [];              // 表级版本 或 记录级轨迹
+let HV_LOG = [];                   // 协作记录（表级轨迹）
+let HV_CURRENT = null;
+let HV_SELECTED = null;
+let HV_TAB = "versions";
+let HV_RENAME_VID = null;
+let HV_SAMPLES = {};               // vid -> 样本记录数组（表级预览）
+const HV_ACTION_LABEL = {create:"新增记录", update:"编辑记录", delete:"删除记录", "bulk-delete":"批量删除", import:"导入记录", rollback:"整表回退", restore:"恢复"};
 const HV_ACTION_CLS = {create:"hv-create", update:"hv-update", delete:"hv-delete", rollback:"hv-rollback", restore:"hv-restore"};
 const HV_AVATAR_COLORS = ["#67b279","#e9653a","#5b8def","#a78bfa","#e6a23c"];
 
@@ -4407,24 +4417,45 @@ function hvAvatarColor(name){
 }
 function hvInitial(name){ const s = String(name||"").trim(); return s ? s[0].toUpperCase() : "?"; }
 
-async function openHistory(rid){
-  if(!rid) return;
-  HV_RID = rid; HV_SELECTED = null; HV_VERSIONS = []; HV_CURRENT = null; HV_TAB = "versions"; HV_RENAME_VID = null;
-  $("historyTitle").textContent = "历史版本 " + rid;
+// 表级入口：整张数据表的整表版本，回退按表恢复，不影响其他数据表
+async function openBoardHistory(){
+  HV_MODE = "board"; HV_RID = null; HV_SELECTED = null; HV_VERSIONS = []; HV_LOG = []; HV_SAMPLES = {}; HV_CURRENT = null; HV_TAB = "versions"; HV_RENAME_VID = null;
+  $("historyTitle").textContent = "历史版本";
   $("hvTimeline").innerHTML = `<div class="hv-empty">加载中…</div>`;
   $("hvCollab").innerHTML = "";
   $("hvRollbackBtn").disabled = true;
   $("hvRollbackBtn").style.display = canEditNow() ? "" : "none";
-  document.querySelectorAll(".hv-tab").forEach(b=>b.classList.toggle("active", b.dataset.htab==="versions"));
+  document.querySelectorAll(".hv-tab").forEach(b=>{ b.style.display=""; b.classList.toggle("active", b.dataset.htab==="versions"); });
   $("hvTimeline").style.display = ""; $("hvCollab").style.display = "none";
+  $("historyMask").classList.add("show");
+  try{
+    const r = await fetch("/api/boards/"+CUR_BOARD_ID+"/versions?board_id="+encodeURIComponent(CUR_BOARD_ID),{credentials:"include",cache:"no-store"});
+    const d = await r.json();
+    if(!d.ok){ toast(d.msg||"加载失败","warn"); return; }
+    HV_VERSIONS = d.versions||[]; HV_CURRENT = d.current;
+    renderHistory();
+  }catch(e){ toast("历史版本加载失败","warn"); }
+}
+
+// 记录详情入口：单条记录的协作轨迹（只读操作日志）
+async function openHistory(rid){
+  if(!rid) return;
+  HV_MODE = "record"; HV_RID = rid; HV_SELECTED = null; HV_VERSIONS = []; HV_LOG = []; HV_SAMPLES = {}; HV_CURRENT = null; HV_TAB = "collab"; HV_RENAME_VID = null;
+  $("historyTitle").textContent = "协作记录";
+  $("hvTimeline").innerHTML = "";
+  $("hvCollab").innerHTML = `<div class="hv-empty">加载中…</div>`;
+  $("hvRollbackBtn").style.display = "none";
+  document.querySelectorAll(".hv-tab").forEach(b=>{ b.style.display = b.dataset.htab==="collab" ? "" : "none"; });
+  document.querySelectorAll(".hv-tab").forEach(b=>b.classList.toggle("active", b.dataset.htab==="collab"));
+  $("hvTimeline").style.display = "none"; $("hvCollab").style.display = "";
   $("historyMask").classList.add("show");
   try{
     const r = await fetch("/api/records/"+encodeURIComponent(rid)+"/versions?board_id="+encodeURIComponent(CUR_BOARD_ID),{credentials:"include",cache:"no-store"});
     const d = await r.json();
     if(!d.ok){ toast(d.msg||"加载失败","warn"); return; }
     HV_VERSIONS = d.versions||[]; HV_CURRENT = d.current;
-    renderHistory();
-  }catch(e){ toast("历史版本加载失败","warn"); }
+    renderCollab();
+  }catch(e){ toast("协作记录加载失败","warn"); }
 }
 function closeHistory(){ closeRename(); $("historyMask").classList.remove("show"); }
 
@@ -4434,60 +4465,39 @@ function switchHvTab(tab){
   $("hvTimeline").style.display = tab==="versions" ? "" : "none";
   $("hvCollab").style.display = tab==="collab" ? "" : "none";
   const rb = $("hvRollbackBtn");
-  if(tab==="collab"){
-    rb.style.display = "none";
-  }else{
-    rb.style.display = canEditNow() ? "" : "none";
-    rb.disabled = !HV_SELECTED;
-  }
+  if(tab==="collab" || HV_MODE!=="board"){ rb.style.display = "none"; }
+  else{ rb.style.display = canEditNow() ? "" : "none"; rb.disabled = !HV_SELECTED; }
   if(tab==="collab") renderCollab(); else renderHistory();
 }
 
-function hvFieldDiffs(before, after){
-  const keys = new Set([...Object.keys(before||{}), ...Object.keys(after||{})]);
-  const out = [];
-  keys.forEach(k=>{
-    const b = (before||{})[k] ?? "";
-    const a = (after||{})[k] ?? "";
-    if(String(b) !== String(a)) out.push({col:k, before:b, after:a});
-  });
-  return out;
-}
-function hvColName(cid){
-  const c = COLS.find(x=>String(x.id)===String(cid));
-  return c ? c.name : cid;
-}
 function hvDay(ts){ return String(ts||"").slice(0,10); }
 function hvDayLabel(day){ const p = day.split("-"); return p.length===3 ? p[0]+"年"+Number(p[1])+"月"+Number(p[2])+"日" : day; }
 
-function hvSummary(v){
-  if(v.action==="create") return "新增记录";
-  if(v.action==="delete") return "记录已删除，可恢复";
-  const diffs = hvFieldDiffs(v.before, v.after).slice(0,4);
-  return diffs.length ? diffs.map(d=>hvColName(d.col)).join("、") : "内容调整";
+function hvBoardSummary(v){
+  const label = HV_ACTION_LABEL[v.action]||v.action;
+  return `${label} · ${v.rows} 条记录`;
 }
 
-function hvPreviewHtml(v){
-  const snap = v.snapshot||{};
-  const cur = HV_CURRENT;
-  const rows = COLS.map(c=>{
-    const cid = String(c.id);
-    const oldVal = cur ? (cur[cid] ?? "") : "";
-    const newVal = snap[cid] ?? "";
-    const changed = String(oldVal) !== String(newVal);
-    const oldHtml = oldVal==="" ? `<span class="hv-none">空</span>` : esc(String(oldVal));
-    const newHtml = newVal==="" ? `<span class="hv-none">空</span>` : esc(String(newVal));
-    const oldCls = changed ? "hv-cell hv-old" : "hv-cell";
-    const newCls = changed ? "hv-cell hv-new" : "hv-cell";
-    return `<div class="hv-row${changed?" changed":""}">
-      <div class="hv-col">${esc(c.name)}</div>
-      <div class="${oldCls}">${oldHtml}</div>
-      <div class="hv-arrow">→</div>
-      <div class="${newCls}">${newHtml}</div>
-    </div>`;
+async function loadBoardSample(vid){
+  if(HV_SAMPLES[vid]) return HV_SAMPLES[vid];
+  try{
+    const r = await fetch("/api/boards/"+CUR_BOARD_ID+"/versions/"+vid+"?board_id="+encodeURIComponent(CUR_BOARD_ID),{credentials:"include",cache:"no-store"});
+    const d = await r.json();
+    HV_SAMPLES[vid] = d.ok ? (d.samples||[]) : [];
+  }catch(e){ HV_SAMPLES[vid] = []; }
+  return HV_SAMPLES[vid];
+}
+
+function hvSamplePreview(v){
+  const samples = HV_SAMPLES[v.id]||[];
+  if(!samples.length) return `<div class="hv-empty">无样本记录。</div>`;
+  const lines = samples.slice(0,10).map((s,i)=>{
+    const first = COLS.map(c=>s[String(c.id)] ?? "").find(x=>String(x).trim()!=="") || "（空）";
+    return `<div class="hv-row" style="grid-template-columns:60px 1fr">
+      <div class="hv-col">第 ${i+1} 条</div><div class="hv-cell">${esc(String(first))}</div></div>`;
   }).join("");
-  const deletedNote = !cur ? `<div class="hv-note hv-note-del">该记录当前已被删除，恢复将按此版本内容重建记录。</div>` : "";
-  return `<div class="hv-preview-head">预览：当前记录 → 此版本（${esc(v.ts||"")}）</div>${deletedNote}<div class="hv-rows">${rows}</div>`;
+  const head = `预览：该版本前 ${Math.min(samples.length,10)} 条（共 ${v.rows} 条）`;
+  return `<div class="hv-preview-head">${esc(head)}</div><div class="hv-rows">${lines}</div>`;
 }
 
 function hvCard(v, isCurrent){
@@ -4496,9 +4506,7 @@ function hvCard(v, isCurrent){
   const actor = v.actor||"";
   const edit = canEditNow();
   const sel = HV_SELECTED && HV_SELECTED.id===v.id ? " selected" : "";
-  const title = v.name || label;
-  const subTag = v.name ? `<span class="hv-sum">${esc(label)}</span>` : "";
-  const badge = isCurrent ? `<span class="hv-badge-current">当前版本</span>` : `<span class="hv-tag ${cls}">${label}</span>`;
+  const badge = isCurrent ? `<span class="hv-badge-current">当前状态</span>` : `<span class="hv-tag ${cls}">${label}</span>`;
   const menu = (!isCurrent && edit) ? `<button class="hv-menu-btn" title="更多" onclick="event.stopPropagation();toggleHvMenu(${v.id},event)">⋯</button>` : "";
   const ops = [`<button class="hv-menu-item" onclick="event.stopPropagation();menuPreview(${v.id})">预览</button>`];
   if(edit){
@@ -4506,13 +4514,14 @@ function hvCard(v, isCurrent){
     ops.push(`<button class="hv-menu-item" onclick="event.stopPropagation();menuRollback(${v.id})">恢复此版本</button>`);
     ops.push(`<button class="hv-menu-item danger" onclick="event.stopPropagation();delVersion(${v.id})">删除版本</button>`);
   }
-  const preview = (HV_SELECTED && HV_SELECTED.id===v.id) ? `<div class="hv-card-preview">${hvPreviewHtml(v)}</div>` : "";
+  const preview = (HV_SELECTED && HV_SELECTED.id===v.id) ? `<div class="hv-card-preview">${hvSamplePreview(v)}</div>` : "";
+  const sub = v.name ? `${esc(v.name)} · ${hvBoardSummary(v)}` : hvBoardSummary(v);
   return `<div class="hv-card${sel}" data-vid="${v.id}" onclick="selectVersion(${v.id})">
     <div class="hv-card-main">
       <span class="hv-avatar" style="background:${hvAvatarColor(actor)}">${esc(hvInitial(actor))}</span>
       <div class="hv-card-info">
         <div class="hv-card-top"><span class="hv-name">${esc(actor||"未知")}</span><span class="hv-time">${esc(v.ts||"")}</span></div>
-        <div class="hv-card-sub">${esc(title)} ${subTag} · ${esc(hvSummary(v))}</div>
+        <div class="hv-card-sub">${sub}</div>
       </div>
       <div class="hv-card-side">${badge}${menu}</div>
     </div>
@@ -4522,8 +4531,9 @@ function hvCard(v, isCurrent){
 }
 
 function renderHistory(){
+  if(HV_MODE!=="board"){ return; }
   if(!HV_VERSIONS.length){
-    $("hvTimeline").innerHTML = `<div class="hv-empty">暂无历史版本。新增、编辑、删除记录后会自动留存版本。</div>`;
+    $("hvTimeline").innerHTML = `<div class="hv-empty">暂无历史版本。新增、编辑、删除或导入记录后会自动留存整表版本。</div>`;
     $("hvRollbackBtn").disabled = true;
     return;
   }
@@ -4538,26 +4548,42 @@ function renderHistory(){
   $("hvRollbackBtn").disabled = !HV_SELECTED;
 }
 
-function renderCollab(){
-  if(!HV_VERSIONS.length){ $("hvCollab").innerHTML = `<div class="hv-empty">暂无协作记录。</div>`; return; }
-  $("hvCollab").innerHTML = HV_VERSIONS.map(v=>{
-    const label = HV_ACTION_LABEL[v.action]||v.action;
-    const actor = v.actor||"未知";
-    const name = v.name ? `（${esc(v.name)}）` : "";
-    return `<div class="hv-cl-item">
-      <span class="hv-cl-dot"></span>
-      <div class="hv-cl-body">
-        <div class="hv-cl-line"><b>${esc(actor)}</b> ${esc(label)}${name}</div>
-        <div class="hv-cl-time">${esc(v.ts||"")}</div>
-      </div>
-    </div>`;
-  }).join("");
+function collabItem(v, rid){
+  const label = HV_ACTION_LABEL[v.action]||v.action;
+  const actor = v.actor||"未知";
+  const name = v.name ? `（${esc(v.name)}）` : "";
+  const rec = rid ? ` <span class="hv-cl-rec">#${esc(String(rid).slice(-6))}</span>` : "";
+  return `<div class="hv-cl-item">
+    <span class="hv-cl-dot"></span>
+    <div class="hv-cl-body">
+      <div class="hv-cl-line"><b>${esc(actor)}</b> ${esc(label)}${rec}${name}</div>
+      <div class="hv-cl-time">${esc(v.ts||"")}</div>
+    </div>
+  </div>`;
+}
+
+async function renderCollab(){
+  if(HV_MODE==="record"){
+    if(!HV_VERSIONS.length){ $("hvCollab").innerHTML = `<div class="hv-empty">暂无协作记录。</div>`; return; }
+    $("hvCollab").innerHTML = HV_VERSIONS.map(v=>collabItem(v, v.record_id||"")).join("");
+    return;
+  }
+  if(!HV_LOG.length){
+    try{
+      const r = await fetch("/api/boards/"+CUR_BOARD_ID+"/versions-log?board_id="+encodeURIComponent(CUR_BOARD_ID),{credentials:"include",cache:"no-store"});
+      const d = await r.json();
+      HV_LOG = d.ok ? (d.versions||[]) : [];
+    }catch(e){ HV_LOG = []; }
+  }
+  if(!HV_LOG.length){ $("hvCollab").innerHTML = `<div class="hv-empty">暂无协作记录。</div>`; return; }
+  $("hvCollab").innerHTML = HV_LOG.map(v=>collabItem(v, v.record_id||"")).join("");
 }
 
 function selectVersion(vid){
   HV_SELECTED = HV_VERSIONS.find(v=>v.id===vid)||null;
   closeHvMenus();
-  renderHistory();
+  if(HV_SELECTED){ loadBoardSample(vid).then(()=>renderHistory()); }
+  else renderHistory();
 }
 function closeHvMenus(){ document.querySelectorAll(".hv-menu-pop").forEach(p=>p.style.display="none"); }
 function toggleHvMenu(vid, ev){
@@ -4566,7 +4592,7 @@ function toggleHvMenu(vid, ev){
   document.querySelectorAll(".hv-menu-pop").forEach(p=>{ if(p.id!=="hvMenu-"+vid) p.style.display="none"; });
   if(pop) pop.style.display = pop.style.display==="none" ? "block" : "none";
 }
-function menuPreview(vid){ HV_SELECTED = HV_VERSIONS.find(v=>v.id===vid)||null; closeHvMenus(); renderHistory(); }
+function menuPreview(vid){ selectVersion(vid); }
 function menuRollback(vid){ HV_SELECTED = HV_VERSIONS.find(v=>v.id===vid)||null; closeHvMenus(); confirmRollback(); }
 
 function openRename(vid){
@@ -4581,38 +4607,38 @@ async function submitRename(){
   if(HV_RENAME_VID==null) return;
   const name = $("hvRenameInput").value.trim();
   try{
-    const r = await fetch("/api/records/"+encodeURIComponent(HV_RID)+"/versions/"+HV_RENAME_VID+"/rename",{
+    const r = await fetch("/api/boards/"+CUR_BOARD_ID+"/versions/"+HV_RENAME_VID+"/rename",{
       method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({name:name, board_id:CUR_BOARD_ID})
     });
     const d = await r.json();
-    if(d.ok){ toast("已命名","ok"); closeRename(); openHistory(HV_RID); }
+    if(d.ok){ toast("已命名","ok"); closeRename(); openBoardHistory(); }
     else toast(d.msg||"命名失败","warn");
   }catch(e){ toast("命名失败："+e,"warn"); }
 }
 
 async function delVersion(vid){
-  const ok = await uiConfirm("删除版本", "确定删除这一条历史版本吗？删除后不可恢复。", true, "删除");
+  const ok = await uiConfirm("删除版本", "确定删除这一整表版本快照吗？删除后不可恢复。", true, "删除");
   if(!ok) return;
   try{
-    const r = await fetch("/api/records/"+encodeURIComponent(HV_RID)+"/versions/"+vid,{
+    const r = await fetch("/api/boards/"+CUR_BOARD_ID+"/versions/"+vid,{
       method:"DELETE", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({board_id:CUR_BOARD_ID})
     });
     const d = await r.json();
-    if(d.ok){ toast(d.msg||"已删除","ok"); openHistory(HV_RID); }
+    if(d.ok){ toast(d.msg||"已删除","ok"); openBoardHistory(); }
     else toast(d.msg||"删除失败","warn");
   }catch(e){ toast("删除失败："+e,"warn"); }
 }
 
 async function confirmRollback(){
-  if(!HV_SELECTED) return;
-  const ok = await uiConfirm("确认恢复", "确定将当前记录恢复到此版本吗？恢复后仍可再次从历史版本还原。", true, "恢复");
+  if(!HV_SELECTED || HV_MODE!=="board") return;
+  const ok = await uiConfirm("整表恢复", "确定将整张数据表恢复到此版本吗？当前表记录会被该版本覆盖，其他数据表不受影响；恢复前已自动留存当前版本。", true, "恢复");
   if(!ok) return;
   try{
-    const r = await fetch("/api/records/"+encodeURIComponent(HV_RID)+"/rollback",{
+    const r = await fetch("/api/boards/"+CUR_BOARD_ID+"/versions/"+HV_SELECTED.id+"/rollback",{
       method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({version_id:HV_SELECTED.id, board_id:CUR_BOARD_ID})
+      body:JSON.stringify({board_id:CUR_BOARD_ID})
     });
     const d = await r.json();
     if(d.ok){ toast(d.msg||"恢复成功","ok"); closeHistory(); loadRecords(); }

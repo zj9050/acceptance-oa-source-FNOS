@@ -120,6 +120,11 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 # 表格缩略图缓存目录（可由原图随时重建，不纳入备份包）
 THUMB_DIR = os.path.join(DATA_DIR, "thumbs")
 os.makedirs(THUMB_DIR, exist_ok=True)
+# 表级整表版本快照目录（整库文件备份，回退时按数据表抽取记录重建）
+BOARD_SNAP_DIR = os.path.join(DATA_DIR, "board-snapshots")
+os.makedirs(BOARD_SNAP_DIR, exist_ok=True)
+# 每张数据表最多保留的整表版本份数，超出后最旧的自动清理，避免高频编辑撑爆磁盘
+BOARD_VERSIONS_MAX = 30
 THUMB_SIZE = 180
 IMAGE_EXTS = {"jpg", "jpeg", "png", "gif", "webp", "bmp"}
 ALLOWED_EXTS = IMAGE_EXTS | {"pdf"}
@@ -898,6 +903,20 @@ def init_db():
     );
     CREATE INDEX IF NOT EXISTS idx_rv_record ON record_versions(record_id);
     CREATE INDEX IF NOT EXISTS idx_rv_ts ON record_versions(ts);
+    -- 表级整表版本：每次改动后留一份整库快照文件，回退按整张数据表恢复，不影响其他数据表
+    CREATE TABLE IF NOT EXISTS board_versions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        board_id INTEGER NOT NULL,
+        file TEXT DEFAULT '',
+        rows INTEGER DEFAULT 0,
+        action TEXT DEFAULT '',
+        actor TEXT DEFAULT '',
+        name TEXT DEFAULT '',
+        ts TEXT,
+        deleted INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_bv_board ON board_versions(board_id);
+    CREATE INDEX IF NOT EXISTS idx_bv_ts ON board_versions(ts);
     """)
     # 旧库迁移：补充可能缺失的元数据列
     existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(columns)").fetchall()}
@@ -1034,6 +1053,160 @@ def _prune_versions():
                 conn.close()
             except Exception:
                 pass
+
+
+# ---------- 表级整表版本快照 ----------
+def _board_snap_dir(bid):
+    d = os.path.join(BOARD_SNAP_DIR, str(bid))
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _remove_snap_file(path):
+    if not path:
+        return
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _prune_board_versions(bid):
+    """按保留天数 + 每表份数上限清理旧整表快照，连同文件一起删除；失败静默。"""
+    conn = None
+    try:
+        conn = db()
+        days = _history_days()
+        if days > 0:
+            cutoff = (datetime.datetime.now() - datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+            old = conn.execute(
+                "SELECT id, file FROM board_versions WHERE board_id=? AND ts < ?", (bid, cutoff)).fetchall()
+            for r in old:
+                _remove_snap_file(r["file"])
+            conn.execute("DELETE FROM board_versions WHERE board_id=? AND ts < ?", (bid, cutoff))
+        rows = conn.execute(
+            "SELECT id, file FROM board_versions WHERE board_id=? ORDER BY id DESC", (bid,)).fetchall()
+        if len(rows) > BOARD_VERSIONS_MAX:
+            for r in rows[BOARD_VERSIONS_MAX:]:
+                _remove_snap_file(r["file"])
+                conn.execute("DELETE FROM board_versions WHERE id=?", (r["id"],))
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _save_board_snapshot(bid, action, actor):
+    """改动提交后留一份整库快照作为该表版本；失败静默，不阻断主流程。"""
+    try:
+        conn = db()
+        rows = conn.execute("SELECT COUNT(*) c FROM records WHERE board_id=?", (bid,)).fetchone()["c"]
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur = conn.execute(
+            "INSERT INTO board_versions(board_id,file,rows,action,actor,ts,deleted) VALUES(?,?,?,?,?,?,0)",
+            (bid, "", rows, action, actor, now))
+        vid = cur.lastrowid
+        conn.commit()
+        conn.close()
+        path = os.path.join(_board_snap_dir(bid), f"snap-{vid}.db")
+        _db_snapshot_to_file(path)  # 整库 backup，读取已提交状态
+        c2 = db()
+        c2.execute("UPDATE board_versions SET file=? WHERE id=?", (path, vid))
+        c2.commit()
+        c2.close()
+        _prune_board_versions(bid)
+    except Exception:
+        # 快照写盘失败：清掉残留空元数据，避免出现指向不存在文件的坏版本
+        try:
+            c3 = db()
+            c3.execute("DELETE FROM board_versions WHERE board_id=? AND file=''", (bid,))
+            c3.commit()
+            c3.close()
+        except Exception:
+            pass
+
+
+def _delete_board_snapshot_record(bid, vid):
+    """删除某表版本记录及其快照文件（手动删版本用）。"""
+    conn = None
+    try:
+        conn = db()
+        row = conn.execute("SELECT file FROM board_versions WHERE id=? AND board_id=?", (vid, bid)).fetchone()
+        if row:
+            _remove_snap_file(row["file"])
+        conn.execute("DELETE FROM board_versions WHERE id=? AND board_id=?", (vid, bid))
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _wipe_board_snapshots(bid=None):
+    """连带清理某表（bid=None 为全部）整表版本记录与快照文件。"""
+    conn = None
+    try:
+        conn = db()
+        if bid is None:
+            rows = conn.execute("SELECT file FROM board_versions").fetchall()
+            for r in rows:
+                _remove_snap_file(r["file"])
+            conn.execute("DELETE FROM board_versions")
+            conn.commit()
+            shutil.rmtree(BOARD_SNAP_DIR, ignore_errors=True)
+            os.makedirs(BOARD_SNAP_DIR, exist_ok=True)
+        else:
+            rows = conn.execute("SELECT file FROM board_versions WHERE board_id=?", (bid,)).fetchall()
+            for r in rows:
+                _remove_snap_file(r["file"])
+            conn.execute("DELETE FROM board_versions WHERE board_id=?", (bid,))
+            conn.commit()
+            shutil.rmtree(os.path.join(BOARD_SNAP_DIR, str(bid)), ignore_errors=True)
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _restore_board_records(bid, snap_path):
+    """从快照库抽取该表全部记录，替换当前表记录；返回恢复条数。附件文件不随快照删除/还原。"""
+    snap = sqlite3.connect(snap_path, timeout=10)
+    snap.row_factory = sqlite3.Row
+    try:
+        rows = snap.execute(
+            "SELECT * FROM records WHERE board_id=? ORDER BY seq ASC, id ASC", (bid,)).fetchall()
+    finally:
+        snap.close()
+    conn = db()
+    try:
+        conn.execute("DELETE FROM records WHERE board_id=?", (bid,))
+        for r in rows:
+            conn.execute(
+                "INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (r["id"], r["data"], r["_py"], r["created_at"], r["updated_at"],
+                 r["created_by"], r["updated_by"], r["seq"], bid))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return len(rows)
 
 
 # ---------- 认证 ----------
@@ -1274,10 +1447,12 @@ def delete_board(bid):
     refs = _referenced_att_files(conn)
     conn.execute("DELETE FROM records WHERE board_id=?", (bid,))
     conn.execute("DELETE FROM record_versions WHERE board_id=?", (bid,))
+    conn.execute("DELETE FROM board_versions WHERE board_id=?", (bid,))
     conn.execute("DELETE FROM columns WHERE board_id=?", (bid,))
     conn.execute("DELETE FROM grants WHERE board_id=?", (bid,))
     conn.execute("DELETE FROM boards WHERE id=?", (bid,))
     conn.commit(); conn.close()
+    _wipe_board_snapshots(bid)
     for fn in pending:
         if fn not in refs:
             p = os.path.join(UPLOAD_DIR, fn)
@@ -2161,6 +2336,7 @@ def create_record():
     conn.commit(); conn.close()
     _prune_versions()
     invalidate_cache(bid)
+    _save_board_snapshot(bid, "create", actor)
     log_action("新增记录", f"表{bid} {rid}", _record_summary(vals, cols))
     return jsonify({"ok": True, "msg": "新增成功", "id": rid, "duplicates": dup})
 
@@ -2196,6 +2372,7 @@ def update_record(rid):
     conn.commit(); conn.close()
     _prune_versions()
     invalidate_cache(bid)
+    _save_board_snapshot(bid, "update", actor)
     log_action("编辑记录", f"表{bid} {rid}", _record_summary(vals, cols))
     return jsonify({"ok": True, "msg": "保存成功", "duplicates": dup})
 
@@ -2249,6 +2426,7 @@ def bulk_delete_records():
     conn.commit(); conn.close()
     _prune_versions()
     invalidate_cache(bid)
+    _save_board_snapshot(bid, "bulk-delete", actor)
     log_action("批量删除", f"表{bid} {removed} 条", "IDs: " + ",".join(ids[:20]))
     return jsonify({"ok": True, "msg": f"已删除 {removed} 条记录", "removed": removed})
 
@@ -2289,6 +2467,7 @@ def delete_record(rid):
                 pass
     conn.close()
     invalidate_cache(bid)
+    _save_board_snapshot(bid, "delete", actor)
     log_action("删除记录", f"表{bid} {rid}")
     return jsonify({"ok": True, "msg": "已删除"})
 
@@ -2435,6 +2614,130 @@ def record_version_delete(rid, vid):
     conn.commit(); conn.close()
     log_action("删除版本", f"表{bid} {rid}", f"版本 {vid}")
     return jsonify({"ok": True, "msg": "已删除该版本"})
+
+
+# ---------- 表级整表版本 / 整表回退 ----------
+BV_ACTION_LABEL = {"create": "新增记录", "update": "编辑记录", "delete": "删除记录",
+                   "bulk-delete": "批量删除", "import": "导入记录", "rollback": "整表回退"}
+
+
+@app.route("/api/boards/<int:bid>/versions", methods=["GET"])
+@login_required
+def board_versions_list(bid):
+    if not board_can_read(bid):
+        return jsonify({"ok": False, "msg": "无权查看该数据表"}), 403
+    conn = db()
+    rows = conn.execute(
+        "SELECT id, rows, action, actor, name, ts, deleted FROM board_versions "
+        "WHERE board_id=? ORDER BY id DESC", (bid,)).fetchall()
+    cur = conn.execute("SELECT COUNT(*) c FROM records WHERE board_id=?", (bid,)).fetchone()["c"]
+    conn.close()
+    versions = [{
+        "id": r["id"], "rows": r["rows"], "action": r["action"],
+        "actor": r["actor"], "name": r["name"] or "", "ts": r["ts"], "deleted": r["deleted"],
+    } for r in rows]
+    return jsonify({"ok": True, "board_id": bid, "current": cur, "versions": versions})
+
+
+@app.route("/api/boards/<int:bid>/versions/<int:vid>", methods=["GET"])
+@login_required
+def board_version_preview(bid, vid):
+    if not board_can_read(bid):
+        return jsonify({"ok": False, "msg": "无权查看该数据表"}), 403
+    conn = db()
+    ver = conn.execute("SELECT * FROM board_versions WHERE id=? AND board_id=?", (vid, bid)).fetchone()
+    conn.close()
+    if not ver:
+        return jsonify({"ok": False, "msg": "版本不存在"}), 404
+    samples = []
+    snap = None
+    try:
+        if ver["file"] and os.path.isfile(ver["file"]):
+            snap = sqlite3.connect(ver["file"], timeout=10)
+            snap.row_factory = sqlite3.Row
+            srows = snap.execute(
+                "SELECT data FROM records WHERE board_id=? ORDER BY seq ASC, id ASC LIMIT 10",
+                (bid,)).fetchall()
+            samples = [_parse_json_field(r["data"]) for r in srows]
+    except Exception:
+        samples = []
+    finally:
+        if snap is not None:
+            snap.close()
+    return jsonify({"ok": True, "version": {
+        "id": ver["id"], "rows": ver["rows"], "action": ver["action"],
+        "actor": ver["actor"], "name": ver["name"] or "", "ts": ver["ts"], "deleted": ver["deleted"]},
+        "samples": samples})
+
+
+@app.route("/api/boards/<int:bid>/versions/<int:vid>/rollback", methods=["POST"])
+@login_required
+def board_version_rollback(bid, vid):
+    if not board_can_edit(bid):
+        return jsonify({"ok": False, "msg": "无回退权限"}), 403
+    conn = db()
+    ver = conn.execute("SELECT * FROM board_versions WHERE id=? AND board_id=?", (vid, bid)).fetchone()
+    if not ver:
+        conn.close()
+        return jsonify({"ok": False, "msg": "版本不存在"}), 404
+    if not ver["file"] or not os.path.isfile(ver["file"]):
+        conn.close()
+        return jsonify({"ok": False, "msg": "快照文件已缺失，无法回退"}), 404
+    actor = current_user().get("username", "")
+    snap_path = ver["file"]
+    conn.close()
+    # 回退前先留存当前表状态，便于再次退回；整表回退只替换当前表记录，不影响其他数据表
+    _save_board_snapshot(bid, "rollback", actor)
+    n = _restore_board_records(bid, snap_path)
+    invalidate_cache(bid)
+    log_action("整表回退", f"表{bid}", f"版本 {vid}，恢复 {n} 条")
+    return jsonify({"ok": True, "msg": f"已将整张数据表恢复到所选版本（{n} 条记录）", "restored": n})
+
+
+@app.route("/api/boards/<int:bid>/versions/<int:vid>/rename", methods=["POST"])
+@login_required
+def board_version_rename(bid, vid):
+    if not board_can_edit(bid):
+        return jsonify({"ok": False, "msg": "无命名权限"}), 403
+    body = request.get_json(force=True) or {}
+    name = (body.get("name") or "").strip()
+    if len(name) > 50:
+        return jsonify({"ok": False, "msg": "名称不能超过 50 字"}), 400
+    conn = db()
+    ver = conn.execute("SELECT id FROM board_versions WHERE id=? AND board_id=?", (vid, bid)).fetchone()
+    if not ver:
+        conn.close()
+        return jsonify({"ok": False, "msg": "版本不存在"}), 404
+    conn.execute("UPDATE board_versions SET name=? WHERE id=?", (name, vid))
+    conn.commit(); conn.close()
+    log_action("命名表版本", f"表{bid}", f"版本 {vid}：{name}")
+    return jsonify({"ok": True, "msg": "已命名"})
+
+
+@app.route("/api/boards/<int:bid>/versions/<int:vid>", methods=["DELETE"])
+@login_required
+def board_version_delete(bid, vid):
+    if not board_can_edit(bid):
+        return jsonify({"ok": False, "msg": "无删除权限"}), 403
+    _delete_board_snapshot_record(bid, vid)
+    log_action("删除表版本", f"表{bid}", f"版本 {vid}")
+    return jsonify({"ok": True, "msg": "已删除该版本"})
+
+
+@app.route("/api/boards/<int:bid>/versions-log", methods=["GET"])
+@login_required
+def board_versions_log(bid):
+    """该表的记录级协作轨迹（只读操作日志）：谁何时新增/编辑/删除了哪一条。"""
+    if not board_can_read(bid):
+        return jsonify({"ok": False, "msg": "无权查看该数据表"}), 403
+    conn = db()
+    rows = conn.execute(
+        "SELECT record_id, action, actor, name, ts FROM record_versions "
+        "WHERE board_id=? ORDER BY id DESC LIMIT 200", (bid,)).fetchall()
+    conn.close()
+    log = [{"record_id": r["record_id"], "action": r["action"], "actor": r["actor"],
+            "name": r["name"] or "", "ts": r["ts"]} for r in rows]
+    return jsonify({"ok": True, "versions": log})
 
 
 # ---------- 附件上传 / 下载 / 预览 ----------
@@ -2843,6 +3146,7 @@ def import_records():
     finally:
         conn.close()
     invalidate_cache(bid)
+    _save_board_snapshot(bid, "import", actor)
     log_action("导入记录", f"表{bid} 新增 {added} / 跳过 {skipped} / 错误 {bad}", mode)
     msg = f"导入完成：新增 {added} 条，去重跳过 {skipped} 条"
     if auto_created:
@@ -3814,6 +4118,7 @@ def clear_all_data():
     try:
         conn.execute("DELETE FROM records")
         conn.execute("DELETE FROM record_versions")
+        conn.execute("DELETE FROM board_versions")
         conn.execute("DELETE FROM columns")
         conn.execute("DELETE FROM grants")
         conn.execute("DELETE FROM boards")
@@ -3841,6 +4146,7 @@ def clear_all_data():
         return jsonify({"ok": False, "msg": f"清除失败：{e}"}), 500
     conn.close()
     invalidate_cache()
+    _wipe_board_snapshots()
     log_action("清除全部数据")
     # 清空上传的附件 / 水印图片
     _clear_uploads()
