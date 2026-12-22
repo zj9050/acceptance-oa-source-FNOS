@@ -1166,6 +1166,30 @@ def rename_board(bid):
     return jsonify({"ok": True, "msg": "数据表已重命名"})
 
 
+@app.route("/api/boards/reorder", methods=["POST"])
+@admin_required
+def reorder_boards():
+    """按前端提交的 id 顺序重写 boards.seq（数据表标签排序，全局生效）。"""
+    data = request.get_json(force=True) or {}
+    order = data.get("order") or []
+    conn = db()
+    try:
+        rows = conn.execute("SELECT id, name FROM boards ORDER BY seq ASC, id ASC").fetchall()
+        valid = {str(r["id"]) for r in rows}
+        names = {str(r["id"]): r["name"] for r in rows}
+        ids = [str(x) for x in order if str(x) in valid]
+        if len(ids) != len(valid):
+            return jsonify({"ok": False, "msg": "数据表顺序不完整"}), 400
+        for order_no, bid in enumerate(ids, 1):
+            conn.execute("UPDATE boards SET seq=? WHERE id=?", (order_no, bid))
+        conn.commit()
+    finally:
+        conn.close()
+    invalidate_cache(None)
+    log_action("调整数据表顺序", " → ".join(names[i] for i in ids))
+    return jsonify({"ok": True, "msg": "数据表顺序已保存"})
+
+
 @app.route("/api/boards/<bid>", methods=["DELETE"])
 @admin_required
 def delete_board(bid):

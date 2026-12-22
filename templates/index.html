@@ -129,9 +129,12 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .role-tag.editor{background:#fdf6ec;color:var(--warn)}
 .role-tag.viewer{background:#f0f9eb;color:var(--ok)}
 .board-tabs{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px clamp(12px,2vw,28px) 0;background:transparent}
-.board-tab{display:flex;align-items:center;gap:6px;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--text);font-size:13px;cursor:pointer;transition:background-color .18s,border-color .18s,color .18s}
+.board-tab{display:flex;align-items:center;gap:6px;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--text);font-size:13px;cursor:pointer;user-select:none;-webkit-user-select:none;transition:background-color .18s,border-color .18s,color .18s}
 .board-tab:hover{border-color:var(--primary-2);background:var(--primary-soft)}
 .board-tab.active{background:var(--primary);border-color:var(--primary);color:#fff}
+.board-tab.dragging{opacity:.45}
+.board-tab.drag-left{box-shadow:inset 3px 0 0 var(--primary)}
+.board-tab.drag-right{box-shadow:inset -3px 0 0 var(--primary)}
 .board-tab .bt-ops{display:none;align-items:center;gap:4px;margin-left:2px}
 .board-tab.active .bt-ops,.board-tab:hover .bt-ops{display:inline-flex}
 .bt-op{border:none;background:transparent;color:inherit;font-size:13px;line-height:1;padding:2px 3px;border-radius:4px;opacity:.75}
@@ -1591,21 +1594,83 @@ function resetBoardState(){
 function renderTabs(){
   const box=$("boardTabs"); if(!box) return;
   box.innerHTML="";
+  const admin=isAdmin();
   BOARD_LIST.forEach(b=>{
     const tab=document.createElement("div");
     tab.className="board-tab"+(b.id===CUR_BOARD_ID?" active":"");
+    tab.dataset.bid=b.id;
     tab.onclick=()=>switchBoard(b.id);
-    const ops=isAdmin()?`<span class="bt-ops">
+    if(admin){
+      tab.draggable=true;
+      tab.ondragstart=e=>boardDragStart(e,b.id);
+      tab.ondragover=boardDragOver;
+      tab.ondrop=e=>boardDrop(e,b.id);
+      tab.ondragend=boardDragEnd;
+    }
+    const ops=admin?`<span class="bt-ops">
       <button class="bt-op" title="重命名" onclick="event.stopPropagation();renameBoard(${b.id})">✎</button>
       <button class="bt-op" title="删除" onclick="event.stopPropagation();delBoard(${b.id})">✕</button></span>`:"";
     tab.innerHTML=`<span>${esc(b.name)}</span>${ops}`;
     box.appendChild(tab);
   });
-  if(isAdmin()){
+  if(admin){
     const add=document.createElement("button");
     add.className="board-tab-add"; add.title="新建数据表"; add.textContent="+";
     add.onclick=newBoard; box.appendChild(add);
   }
+}
+let dragBoardId=null;
+function boardDragStart(e,id){
+  if(e.target.closest(".bt-op")){ e.preventDefault(); return; }
+  if(!isAdmin()){ e.preventDefault(); return; }
+  dragBoardId=String(id);
+  if(e.dataTransfer){
+    e.dataTransfer.effectAllowed="move";
+    try{ e.dataTransfer.setData("text/plain",dragBoardId); }catch(err){}
+  }
+  e.currentTarget.classList.add("dragging");
+}
+function boardDragOver(e){
+  const tab=e.currentTarget;
+  if(!dragBoardId || String(tab.dataset.bid)===dragBoardId) return;
+  e.preventDefault();
+  if(e.dataTransfer) e.dataTransfer.dropEffect="move";
+  const r=tab.getBoundingClientRect();
+  const before=e.clientX<r.left+r.width/2;
+  tab.classList.toggle("drag-left",before);
+  tab.classList.toggle("drag-right",!before);
+}
+function boardDrop(e,tgtId){
+  e.preventDefault();
+  if(!dragBoardId) return;
+  const r=e.currentTarget.getBoundingClientRect();
+  const before=e.clientX<r.left+r.width/2;
+  reorderBoard(dragBoardId,String(tgtId),before);
+}
+function boardDragEnd(){
+  dragBoardId=null;
+  document.querySelectorAll(".board-tab.dragging,.board-tab.drag-left,.board-tab.drag-right")
+    .forEach(el=>el.classList.remove("dragging","drag-left","drag-right"));
+}
+function reorderBoard(srcId,tgtId,before){
+  if(srcId===tgtId) return;
+  const fi=BOARD_LIST.findIndex(b=>String(b.id)===srcId);
+  const ti=BOARD_LIST.findIndex(b=>String(b.id)===tgtId);
+  if(fi<0||ti<0) return;
+  const [board]=BOARD_LIST.splice(fi,1);
+  let ni=BOARD_LIST.findIndex(x=>String(x.id)===tgtId);
+  ni=before?ni:ni+1;
+  BOARD_LIST.splice(ni,0,board);
+  renderTabs();
+  persistBoardOrder();
+}
+async function persistBoardOrder(){
+  const ids=BOARD_LIST.map(b=>String(b.id));
+  try{
+    const r=await fetch("/api/boards/reorder",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({order:ids})});
+    const d=await r.json();
+    if(!d.ok) refreshBoards();
+  }catch(e){ refreshBoards(); }
 }
 async function refreshBoards(){
   const r=await fetch("/api/boards"); const d=await r.json();
