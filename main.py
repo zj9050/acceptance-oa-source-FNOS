@@ -892,6 +892,7 @@ def init_db():
         after TEXT DEFAULT '{}',
         snapshot TEXT DEFAULT '{}',
         actor TEXT DEFAULT '',
+        name TEXT DEFAULT '',
         ts TEXT,
         deleted INTEGER NOT NULL DEFAULT 0
     );
@@ -907,6 +908,10 @@ def init_db():
                      ("seq", "INTEGER DEFAULT 0"), ("board_id", "INTEGER NOT NULL DEFAULT 1")):
         if col not in existing:
             conn.execute(f"ALTER TABLE records ADD COLUMN {col} {ddl}")
+    # 旧库迁移：版本快照表补充可读名称列
+    rv_cols = {r["name"] for r in conn.execute("PRAGMA table_info(record_versions)").fetchall()}
+    if "name" not in rv_cols:
+        conn.execute("ALTER TABLE record_versions ADD COLUMN name TEXT DEFAULT ''")
     # 旧库迁移：users 表补充最近使用的数据表记忆列
     u_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
     if "last_board_id" not in u_cols:
@@ -2306,13 +2311,13 @@ def record_versions_list(rid):
         return jsonify({"ok": False, "msg": "无权查看该数据表"}), 403
     conn = db()
     rows = conn.execute(
-        "SELECT id, action, before, after, snapshot, actor, ts, deleted "
+        "SELECT id, action, before, after, snapshot, actor, name, ts, deleted "
         "FROM record_versions WHERE record_id=? AND board_id=? ORDER BY id DESC",
         (rid, bid)).fetchall()
     cur = conn.execute("SELECT data FROM records WHERE id=? AND board_id=?", (rid, bid)).fetchone()
     conn.close()
     versions = [{
-        "id": r["id"], "action": r["action"], "actor": r["actor"], "ts": r["ts"],
+        "id": r["id"], "action": r["action"], "actor": r["actor"], "name": r["name"] or "", "ts": r["ts"],
         "before": _parse_json_field(r["before"]), "after": _parse_json_field(r["after"]),
         "snapshot": _parse_json_field(r["snapshot"]), "deleted": r["deleted"],
     } for r in rows]
@@ -2338,7 +2343,7 @@ def record_version_preview(rid, vid):
     cur = conn.execute("SELECT data FROM records WHERE id=? AND board_id=?", (rid, bid)).fetchone()
     conn.close()
     return jsonify({"ok": True, "version": {
-        "id": ver["id"], "action": ver["action"], "actor": ver["actor"], "ts": ver["ts"],
+        "id": ver["id"], "action": ver["action"], "actor": ver["actor"], "name": ver["name"] or "", "ts": ver["ts"],
         "before": _parse_json_field(ver["before"]), "after": _parse_json_field(ver["after"]),
         "snapshot": _parse_json_field(ver["snapshot"]), "deleted": ver["deleted"]},
         "current": _parse_json_field(cur["data"]) if cur else None, "exists": cur is not None})
@@ -2386,6 +2391,50 @@ def record_rollback(rid):
     invalidate_cache(bid)
     log_action("回退版本", f"表{bid} {rid}", f"版本 {vid}")
     return jsonify({"ok": True, "msg": msg})
+
+
+@app.route("/api/records/<rid>/versions/<vid>/rename", methods=["POST"])
+@login_required
+def record_version_rename(rid, vid):
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_edit(bid):
+        return jsonify({"ok": False, "msg": "无命名权限"}), 403
+    body = request.get_json(force=True) or {}
+    name = (body.get("name") or "").strip()
+    if len(name) > 50:
+        return jsonify({"ok": False, "msg": "名称不能超过 50 字"}), 400
+    conn = db()
+    ver = conn.execute("SELECT id FROM record_versions WHERE id=? AND record_id=? AND board_id=?",
+                        (vid, rid, bid)).fetchone()
+    if not ver:
+        conn.close()
+        return jsonify({"ok": False, "msg": "版本不存在"}), 404
+    conn.execute("UPDATE record_versions SET name=? WHERE id=?", (name, vid))
+    conn.commit(); conn.close()
+    log_action("命名版本", f"表{bid} {rid}", f"版本 {vid}：{name}")
+    return jsonify({"ok": True, "msg": "已命名"})
+
+
+@app.route("/api/records/<rid>/versions/<vid>", methods=["DELETE"])
+@login_required
+def record_version_delete(rid, vid):
+    bid, err = _resolve_board_id()
+    if err:
+        return err
+    if not board_can_edit(bid):
+        return jsonify({"ok": False, "msg": "无删除权限"}), 403
+    conn = db()
+    ver = conn.execute("SELECT id FROM record_versions WHERE id=? AND record_id=? AND board_id=?",
+                        (vid, rid, bid)).fetchone()
+    if not ver:
+        conn.close()
+        return jsonify({"ok": False, "msg": "版本不存在"}), 404
+    conn.execute("DELETE FROM record_versions WHERE id=?", (vid,))
+    conn.commit(); conn.close()
+    log_action("删除版本", f"表{bid} {rid}", f"版本 {vid}")
+    return jsonify({"ok": True, "msg": "已删除该版本"})
 
 
 # ---------- 附件上传 / 下载 / 预览 ----------
