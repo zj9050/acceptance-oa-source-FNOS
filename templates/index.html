@@ -163,17 +163,19 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .settings-grid{column-count:3;column-gap:9px}
 .setting-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:11px 12px 10px;box-shadow:var(--shadow);min-width:0;display:inline-block;width:100%;break-inside:avoid;margin-bottom:9px}
 .setting-card.wide{column-span:all;display:block}
-/* 账号管理 + 权限矩阵 左右并排 */
-.auth-pair{column-span:all;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:9px;margin-bottom:9px;align-items:start}
-.auth-pair .setting-card{margin-bottom:0;display:flex;flex-direction:column}
-.auth-pair .table-card{flex:1 1 auto}
-#adminUserBlock table{table-layout:fixed}
-#adminUserBlock th:nth-child(1),#adminUserBlock td:nth-child(1){width:42%;text-align:left}
-#adminUserBlock th:nth-child(2),#adminUserBlock td:nth-child(2){width:30%;text-align:center}
-#adminUserBlock th:nth-child(3),#adminUserBlock td:nth-child(3){width:28%;text-align:right}
-#adminUserBlock td{vertical-align:middle}
-#adminUserBlock .role-select{margin:0 auto}
-#adminUserBlock .row-actions{justify-content:flex-end}
+/* 账号与数据表权限 合并表 */
+.auth-merge-table{width:100%;table-layout:fixed}
+.auth-merge-table th,.auth-merge-table td{white-space:nowrap}
+.auth-merge-table th.gm-user,.auth-merge-table td.gm-user{text-align:left;width:150px}
+.auth-merge-table th.auth-role,.auth-merge-table td.auth-role{text-align:center;width:130px}
+.auth-merge-table th.auth-actions,.auth-merge-table td.auth-actions{text-align:right;width:156px}
+.auth-merge-table th.auth-board,.auth-merge-table td:not(.gm-user):not(.auth-role):not(.auth-actions){min-width:110px}
+.auth-merge-table td{vertical-align:middle}
+.auth-merge-table .role-select{width:120px;margin:0 auto}
+.auth-merge-table td:not(.auth-role)>select{width:100%;max-width:220px;margin:0 auto}
+.auth-merge-table .row-actions{justify-content:flex-end;gap:4px;flex-wrap:nowrap}
+.auth-merge-table .row-actions .btn{flex:none}
+.auth-merge-table .row-actions .btn.sm{padding:4px 8px;font-size:12px}
 .setting-card .section-title{font-size:14px;margin-bottom:1px}
 .setting-card .hint{margin-top:3px;margin-bottom:7px;line-height:1.45}
 .setting-card .field{margin-bottom:9px}
@@ -240,7 +242,7 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
   .bk-history .bk-h-row{gap:6px 8px;padding:7px 10px}
 }
 @media (max-width:1280px){.settings-grid{column-count:2}.setting-card .cw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:900px){.settings-grid{column-count:1}.setting-card .cw-grid{grid-template-columns:repeat(1,minmax(0,1fr))}.auth-pair{grid-template-columns:1fr}}
+@media (max-width:900px){.settings-grid{column-count:1}.setting-card .cw-grid{grid-template-columns:repeat(1,minmax(0,1fr))}}
 
 /* 筛选条 */
 .filter-bar{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:22px 18px 16px;box-shadow:var(--shadow);margin-bottom:14px;flex:none}
@@ -922,33 +924,19 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
-      <div class="auth-pair">
-      <div class="setting-card" id="adminUserBlock" data-group="auth">
-        <div class="section-title">账号与权限管理</div>
+      <div class="setting-card wide" id="adminUserBlock" data-group="auth">
+        <div class="section-title">账号与数据表权限</div>
+        <div class="hint">为每个账号设置角色，并在各数据表上单独指定「不可见 / 只读 / 可编辑」；超级管理员对所有数据表默认可编辑。未单独配置时按角色回退（编辑员可编辑、普通用户只读），改完授权后点「保存授权」。</div>
         <div class="user-toolbar">
           <button class="btn sm" onclick="openUserNew()">新增账号</button>
-        </div>
-        <div class="table-card" style="margin-top:8px">
-          <table>
-            <thead><tr><th>账号</th><th>角色权限</th><th>操作</th></tr></thead>
-            <tbody id="userTbody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="setting-card" id="adminGrantBlock" data-group="auth">
-        <div class="section-title">按数据表分配权限</div>
-        <div class="hint">为每个账号在各数据表上单独设置「不可见 / 只读 / 可编辑」；超级管理员对所有数据表默认可编辑，无需配置。未单独配置时，按账号角色回退（编辑员可编辑、普通用户只读）。</div>
-        <div class="table-card" style="margin-top:8px;overflow-x:auto">
-          <table class="grant-matrix">
-            <thead><tr id="grantHeadRow"></tr></thead>
-            <tbody id="grantTbody"></tbody>
-          </table>
-        </div>
-        <div class="filter-actions" style="margin-top:8px">
           <button class="btn sm" onclick="saveGrants()">保存授权</button>
         </div>
-      </div>
+        <div class="table-card" style="margin-top:8px;overflow-x:auto">
+          <table class="grant-matrix auth-merge-table">
+            <thead><tr id="authHeadRow"></tr></thead>
+            <tbody id="authTbody"></tbody>
+          </table>
+        </div>
       </div>
 
       <div class="setting-card" id="adminBackupBlock" data-group="backup">
@@ -4146,7 +4134,6 @@ function closeAudit(){ $("auditMask").classList.remove("show"); }
 function applySettingsRole(){
   const isAdmin = ME.role==="admin";
   $("adminUserBlock").style.display = isAdmin ? "" : "none";
-  $("adminGrantBlock").style.display = isAdmin ? "" : "none";
   $("adminBackupBlock").style.display = isAdmin ? "" : "none";
   $("adminLocalBackupBlock").style.display = isAdmin ? "" : "none";
   $("adminCloudBackupBlock").style.display = isAdmin ? "" : "none";
@@ -4154,7 +4141,7 @@ function applySettingsRole(){
   $("adminRowDisplayBlock").style.display = isAdmin ? "" : "none";
   document.querySelectorAll("#settingsView .pref-save").forEach(b=>{ b.style.display = isAdmin ? "" : "none"; });
   document.querySelectorAll("#settingsView input,#settingsView select,#settingsView textarea").forEach(el=>{
-    if(el.closest("#adminUserBlock") || el.closest("#adminGrantBlock") || el.closest("#adminBackupBlock") || el.closest("#adminLocalBackupBlock") || el.closest("#adminCloudBackupBlock") || el.closest("#adminHttpsBlock")) return;
+    if(el.closest("#adminUserBlock") || el.closest("#adminBackupBlock") || el.closest("#adminLocalBackupBlock") || el.closest("#adminCloudBackupBlock") || el.closest("#adminHttpsBlock")) return;
     el.disabled = !isAdmin;
   });
 }
@@ -4213,30 +4200,12 @@ async function loadUsers(){
     const d = await r.json();
     if(!d.ok){ toast(d.msg,"err"); return; }
     USERS = d.users;
-    renderUsers();
+    renderAuth();
     loadGrants();
   }catch(e){ toast("账号加载失败："+e,"err"); }
 }
 
-function renderUsers(){
-  const tb = $("userTbody"); tb.innerHTML="";
-  USERS.forEach(u=>{
-    const roleOpts = Object.keys(ROLE_MAP).map(rl=>
-      `<option value="${rl}" ${rl===u.role?"selected":""}>${ROLE_MAP[rl]}</option>`).join("");
-    const tr = document.createElement("tr");
-    tr.innerHTML = `
-      <td class="gm-user">${esc(u.username)}<div class="gm-sub">${esc(u.display||"")}</div></td>
-      <td><select class="role-select" id="role-${u.id}" onchange="changeRole(${u.id})">${roleOpts}</select></td>
-      <td><div class="row-actions">
-        <button class="btn sm ghost" onclick="openUserEdit(${u.id})">改密/编辑</button>
-        <button class="btn sm danger" onclick="delUser(${u.id})">删除</button>
-      </div></td>`;
-    tb.appendChild(tr);
-  });
-}
-
-// ---------- 按数据表授权矩阵 ----------
-let GRANT_USERS = [];
+// ---------- 按数据表授权（与账号表合并为一张表） ----------
 let GRANT_BOARDS = [];
 let GRANT_MATRIX = {};
 function grantEffective(u, bid){
@@ -4249,36 +4218,44 @@ async function loadGrants(){
     const r = await fetch("/api/grants");
     const d = await r.json();
     if(!d.ok) return;
-    GRANT_USERS = d.users||[];
     GRANT_BOARDS = d.boards||[];
     GRANT_MATRIX = d.grants||{};
-    renderGrants();
+    renderAuth();
   }catch(e){}
 }
-function renderGrants(){
-  const tb=$("grantTbody"); const headRow=$("grantHeadRow");
-  if(!tb) return;
-  headRow.innerHTML = '<th>账号</th>' + GRANT_BOARDS.map(b=>`<th>${esc(b.name)}</th>`).join("");
+function renderAuth(){
+  const tb=$("authTbody"), head=$("authHeadRow");
+  if(!tb||!head) return;
+  head.innerHTML = '<th class="gm-user">账号</th><th class="auth-role">角色权限</th>'
+    + GRANT_BOARDS.map(b=>`<th class="auth-board">${esc(b.name)}</th>`).join("")
+    + '<th class="auth-actions">操作</th>';
   tb.innerHTML="";
-  GRANT_USERS.forEach(u=>{
+  USERS.forEach(u=>{
+    const roleOpts = Object.keys(ROLE_MAP).map(rl=>
+      `<option value="${rl}" ${rl===u.role?"selected":""}>${ROLE_MAP[rl]}</option>`).join("");
     const isAdm = u.role==="admin";
-    const cells = GRANT_BOARDS.map(b=>{
+    const boardCells = GRANT_BOARDS.map(b=>{
       if(isAdm) return `<td><span class="gm-note">可编辑（管理员）</span></td>`;
-      const cur = grantEffective(u, b.id);
+      const cur=grantEffective(u,b.id);
       const opts=[["none","不可见"],["read","只读"],["edit","可编辑"]];
       const sel=v=>v===cur?"selected":"";
-      return `<td><select data-uid="${u.id}" data-bid="${b.id}">
-        ${opts.map(([v,l])=>`<option value="${v}" ${sel(v)}>${l}</option>`).join("")}
-      </select></td>`;
+      return `<td><select data-uid="${u.id}" data-bid="${b.id}">${opts.map(([v,l])=>`<option value="${v}" ${sel(v)}>${l}</option>`).join("")}</select></td>`;
     }).join("");
     const tr=document.createElement("tr");
-    tr.innerHTML=`<td class="gm-user">${esc(u.username)}<div class="gm-sub">${esc(u.display||"")} · ${ROLE_MAP[u.role]||""}</div></td>${cells}`;
+    tr.innerHTML=`
+      <td class="gm-user">${esc(u.username)}<div class="gm-sub">${esc(u.display||"")}</div></td>
+      <td class="auth-role"><select class="role-select" id="role-${u.id}" onchange="changeRole(${u.id})">${roleOpts}</select></td>
+      ${boardCells}
+      <td class="auth-actions"><div class="row-actions">
+        <button class="btn sm ghost" onclick="openUserEdit(${u.id})">改密/编辑</button>
+        <button class="btn sm danger" onclick="delUser(${u.id})">删除</button>
+      </div></td>`;
     tb.appendChild(tr);
   });
 }
 async function saveGrants(){
   const grants={};
-  document.querySelectorAll("#grantTbody select[data-uid]").forEach(sel=>{
+  document.querySelectorAll("#authTbody select[data-uid]").forEach(sel=>{
     const uid=sel.dataset.uid, bid=sel.dataset.bid, perm=sel.value;
     (grants[uid]=grants[uid]||{})[bid]=perm;
   });
