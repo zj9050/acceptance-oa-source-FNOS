@@ -508,9 +508,14 @@ th.drag-right{box-shadow:inset -3px 0 0 var(--primary)}
 .confirm-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
 
 /* 审计日志弹窗 */
-.audit-table{width:100%;border-collapse:collapse;font-size:12.5px}
-.audit-table th,.audit-table td{padding:7px 9px;border-bottom:1px solid var(--line-soft);text-align:left;white-space:nowrap}
+.audit-table{width:100%;min-width:0;border-collapse:collapse;font-size:12.5px;table-layout:fixed}
+.audit-table th,.audit-table td{padding:7px 9px;border-bottom:1px solid var(--line-soft);text-align:left}
 .audit-table th{color:var(--muted);font-weight:600}
+.audit-table th:nth-child(-n+3),.audit-table td:nth-child(-n+3){white-space:nowrap}
+.audit-table td:nth-child(4),.audit-table td:nth-child(5){white-space:normal;word-break:break-word;overflow-wrap:anywhere}
+.audit-table th:nth-child(1),.audit-table td:nth-child(1){width:130px}
+.audit-table th:nth-child(2),.audit-table td:nth-child(2){width:88px}
+.audit-table th:nth-child(3),.audit-table td:nth-child(3){width:104px}
 .audit-wrap{max-height:52vh;overflow:auto;margin-top:10px}
 
 /* 历史版本 / 回退（WPS 式单栏卡片流） */
