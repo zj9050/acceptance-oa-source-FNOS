@@ -3136,8 +3136,9 @@ def save_settings_api():
 
     cw = body.get("col_widths")
     if isinstance(cw, dict):
-        widths = {}
+        existing = dict(get_settings().get("col_widths") or {})
         valid_cols = {str(c["id"]) for c in load_columns()}
+        widths = {}
         for cid, val in cw.items():
             cid = str(cid)
             if cid not in valid_cols:
@@ -3148,7 +3149,20 @@ def save_settings_api():
                 continue
             px = max(60, min(600, px))
             widths[cid] = px
-        save_setting("col_widths", widths)
+        # 合并而非整体覆盖：保留其他数据表/其他列已保存的宽度，仅更新本次传入的列；
+        # 同时剔除已被删除列的孤儿记录。
+        merged = {k: v for k, v in existing.items() if k in valid_cols}
+        merged.update(widths)
+        save_setting("col_widths", merged)
+
+    cw_remove = body.get("col_widths_remove")
+    if isinstance(cw_remove, list):
+        existing = dict(get_settings().get("col_widths") or {})
+        valid_cols = {str(c["id"]) for c in load_columns()}
+        for cid in cw_remove:
+            existing.pop(str(cid), None)
+        existing = {k: v for k, v in existing.items() if k in valid_cols}
+        save_setting("col_widths", existing)
 
     storage = body.get("storage")
     if isinstance(storage, dict):

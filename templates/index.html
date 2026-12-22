@@ -2412,10 +2412,10 @@ function colWidthPayload(){
   return widths;
 }
 async function persistColWidths(){
-  colWidths = colWidthPayload();
+  colWidths = Object.assign({}, colWidths, colWidthPayload());
   try{
     await fetch("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({col_widths:colWidths})});
+      body:JSON.stringify({col_widths:colWidthPayload()})});
   }catch(e){}
 }
 // 工具栏：把当前各列宽保存为所有账号的默认列宽（仅管理员）
@@ -2425,7 +2425,7 @@ async function saveCurrentColWidths(){
     const r = await fetch("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({col_widths:widths})});
     const d = await r.json();
-    if(d.ok){ colWidths = widths; renderColWidths(); }
+    if(d.ok){ colWidths = Object.assign({}, colWidths, widths); renderColWidths(); }
     toast(d.msg || "当前列宽已保存，对所有账号生效", d.ok ? "ok" : "err");
   }catch(e){ toast("保存失败："+e,"err"); }
 }
@@ -2447,7 +2447,7 @@ async function saveColWidths(){
     let px = Math.round(Number(inp.value) || 120);
     widths[inp.dataset.cid] = Math.max(60, Math.min(600, px));
   });
-  colWidths = widths;
+  colWidths = Object.assign({}, colWidths, widths);
   try{
     const r = await fetch("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({col_widths:widths})});
     const d = await r.json();
@@ -2456,9 +2456,13 @@ async function saveColWidths(){
   }catch(e){ toast("保存失败："+e,"err"); }
 }
 async function resetColWidths(){
-  colWidths = {};
+  const curIds = COLS.map(c=>String(c.id));
+  const removed = new Set(curIds);
+  const kept = {};
+  Object.keys(colWidths).forEach(k=>{ if(!removed.has(k)) kept[k]=colWidths[k]; });
+  colWidths = kept;
   try{
-    const r = await fetch("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({col_widths:{}})});
+    const r = await fetch("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({col_widths_remove:curIds})});
     const d = await r.json();
     toast(d.msg || "已恢复自动列宽", d.ok ? "ok" : "err");
     computeColWidths(); render(); renderColWidths();
