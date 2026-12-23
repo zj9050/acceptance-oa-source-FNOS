@@ -2,7 +2,7 @@
 
 本仓库存放验收统计 OA 的**业务源码**，供查阅与二次构建。运行镜像、离线第三方依赖、中文字体与部署脚本随离线交付包（fpk / 离线镜像）提供，不在本仓库内。面向最终用户的功能介绍与使用方法见 [README.md](README.md)。
 
-> 当前源码版本：**2.0.45**。
+> 当前源码版本：**2.0.46**。
 
 ## 目录结构
 
@@ -53,8 +53,8 @@
 离线环境下基础镜像与 pip 依赖已预置。在有网环境基于上一版基础镜像覆盖源码重建：
 
 ```bash
-docker build -t performance-oa:2.0.45 .
-docker save performance-oa:2.0.45 | gzip > performance-oa.tar.gz
+docker build -t performance-oa:2.0.46 .
+docker save performance-oa:2.0.46 | gzip > performance-oa.tar.gz
 ```
 
 将生成的 `performance-oa.tar.gz` 放回部署包工程的 `image/` 目录后重新打包即可。

@@ -239,10 +239,11 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .setting-card .form-grid select{height:38px;padding:8px 11px}
 .setting-card .btn:not(.sm){padding:7px 13px;font-size:13px}
 .setting-card .user-toolbar{margin-top:8px}
-.setting-card .wm-panel{gap:12px;flex-direction:column}
-.setting-card .wm-controls{gap:9px;min-width:0}
-.setting-card .wm-preview{width:100%}
-.setting-card .wm-preview img{max-height:320px;object-fit:contain}
+.setting-card .wm-panel{gap:14px;align-items:stretch}
+.setting-card .wm-controls{gap:9px;min-width:0;flex:1 1 320px}
+.setting-card .wm-preview{width:300px;flex:none;min-width:260px;align-self:stretch}
+.setting-card .wm-preview-title{font-size:12.5px;font-weight:600;color:var(--muted-2);margin-bottom:6px}
+.setting-card .wm-preview img{width:100%;max-height:320px;object-fit:contain}
 .setting-card .cw-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}
 .setting-card .table-card{max-width:none}
 .setting-card .table-card table{min-width:0}
@@ -293,7 +294,7 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
   .bk-history .bk-h-row{gap:6px 8px;padding:7px 10px}
 }
 @media (max-width:1280px){.setting-card .cw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:900px){.setting-card .cw-grid{grid-template-columns:repeat(1,minmax(0,1fr))}}
+@media (max-width:900px){.setting-card .cw-grid{grid-template-columns:repeat(1,minmax(0,1fr))}.setting-card .wm-panel{flex-direction:column}.setting-card .wm-preview{width:100%}}
 
 /* 筛选条 */
 .filter-bar{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:22px 18px 16px;box-shadow:var(--shadow);margin-bottom:14px;flex:none}
@@ -677,9 +678,9 @@ th.drag-right{box-shadow:inset -3px 0 0 var(--primary)}
 
 /* 水印面板 */
 .wm-panel{display:flex;gap:18px;flex-wrap:wrap}
-.wm-controls{flex:1;min-width:340px;display:flex;flex-direction:column;gap:12px}
-.wm-preview{width:300px;flex:none;border:1px solid var(--line);border-radius:6px;padding:10px;background:#fff}
-.wm-preview img{width:100%;border:1px solid #ebeef5;border-radius:6px;background:#fff}
+.wm-controls{flex:1;min-width:300px;display:flex;flex-direction:column;gap:12px}
+.wm-preview{width:300px;flex:none;min-width:260px;border:1px solid var(--line);border-radius:6px;padding:10px;background:#fff;display:flex;flex-direction:column}
+.wm-preview img{width:100%;flex:1;border:1px solid #ebeef5;border-radius:6px;background:#fff}
 .wm-src-row{display:flex;gap:18px;color:var(--muted);font-size:12.5px}
 .wm-font-btns{display:flex;gap:8px}
 .wm-tgl{width:38px;height:32px;border:1px solid var(--line);background:#fff;border-radius:6px;cursor:pointer;font-size:14px}
@@ -1212,8 +1213,9 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
       <div class="export-col">
       <div class="setting-card" id="watermarkBlock" data-group="export">
         <div class="section-title">PDF 水印</div>
-        <div class="hint">文本或图片水印，可设置字体、角度、不透明度、比例、多行排版与对齐位置，预览见右侧面板。</div>
-        <div class="wm-controls">
+        <div class="hint">文本或图片水印，可设置字体、角度、不透明度、比例、多行排版与对齐位置，右侧按当前设置实时预览。</div>
+        <div class="wm-panel">
+          <div class="wm-controls">
             <span class="chk-inline full"><input type="checkbox" id="setWmEnabled" onchange="refreshWmPreview()"> 启用水印</span>
 
             <div class="wm-src-row">
@@ -1305,17 +1307,13 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
               </div>
             </div>
           </div>
+          <div class="wm-preview">
+            <div class="wm-preview-title">实时预览</div>
+            <img id="setWmPreview" alt="水印预览">
+          </div>
+        </div>
         <div class="filter-actions" style="margin-top:8px">
           <button class="btn pref-save" onclick="saveExportSettings()">保存水印设置</button>
-        </div>
-      </div>
-      </div>
-      <div class="export-col">
-      <div class="setting-card" id="wmPreviewBlock" data-group="export">
-        <div class="section-title">水印预览</div>
-        <div class="hint">按当前水印设置实时预览效果。</div>
-        <div class="wm-preview">
-          <img id="setWmPreview" alt="水印预览">
         </div>
       </div>
       </div>
