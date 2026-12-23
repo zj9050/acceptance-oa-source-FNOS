@@ -1525,7 +1525,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
   <div class="modal" style="width:920px;max-width:94vw">
     <div class="modal-head"><h3>待导出清单</h3><button class="close-x" onclick="closePending()">×</button></div>
     <div class="modal-body">
-      <div class="hint">按加入先后排序；重复加入的记录已自动跳过。导出范围为当前数据表。</div>
+      <div class="hint">清单仅包含勾选后通过「加入待导出」收进的记录；按加入先后排序，重复加入自动跳过。导出范围为当前数据表。</div>
       <div id="pendingBody"></div>
     </div>
     <div class="modal-foot">
@@ -4277,18 +4277,21 @@ function pendingSnap(rec){
   return "（空记录）";
 }
 async function addCheckedToPending(){
-  if(!hasSelection()){ toast("请先在表格中框选要导出的列范围","warn"); return; }
+  if(selectedIds.size===0){ toast("请先勾选要加入待导出的记录","warn"); return; }
   const picked = selectedExport();
-  if(!picked.cols.length){ toast("所选区域没有可导出的列","warn"); return; }
-  const cols = picked.cols.slice();
+  const cols = (picked.cols&&picked.cols.length)?picked.cols.slice():[];
+  if(!cols.length){ toast("所选区域没有可导出的列","warn"); return; }
   let all;
   try{ all = await fetchAllFilteredRecords(); }
   catch(e){ toast("拉取记录失败："+(e.message||e),"err"); return; }
   if(!all.length){ toast("当前筛选下没有可加入的记录","warn"); return; }
+  const checkSet = new Set([...selectedIds].map(String));
+  const inAll = new Set(all.map(r=>String(r.id)));
   const exist = pendingIdSet();
   const added = []; let merged = 0;
   all.forEach(rec=>{
     const k = String(rec.id);
+    if(!checkSet.has(k)) return;                 // 只加入勾选的行，未勾选记录不进清单
     const old = pendingList.find(p=>String(p.id)===k);
     if(old){
       old.cols = [...new Set([...(old.cols||[]), ...cols])];
@@ -4299,15 +4302,19 @@ async function addCheckedToPending(){
     exist.add(k); added.push(rec);
   });
   persistPending(); refreshPendingBar();
-  const msg = `已加入 ${added.length} 条待导出（${cols.length} 列）` + (merged?`，${merged} 条已合并列范围`:"");
-  toast(msg, added.length ? "ok" : "warn");
+  const missing = [...checkSet].filter(id=>!inAll.has(id)).length;
+  const parts = [];
+  if(added.length) parts.push(`已加入 ${added.length} 条待导出（${cols.length} 列）`);
+  if(merged) parts.push(`${merged} 条已合并列范围`);
+  if(missing) parts.push(`${missing} 条勾选记录不在当前筛选结果中`);
+  toast(parts.join("，") || "待导出清单未新增记录", added.length ? "ok" : "warn");
 }
 function openPending(){ renderPending(); $("pendingMask").classList.add("show"); }
 function closePending(){ $("pendingMask").classList.remove("show"); }
 function renderPending(){
   const body = $("pendingBody"); if(!body) return;
   if(!pendingList.length){
-    body.innerHTML = '<div class="pending-empty">暂无待导出记录，在表格中框选列后点「加入待导出」</div>';
+    body.innerHTML = '<div class="pending-empty">暂无待导出记录，先在表格勾选记录，再点「加入待导出」</div>';
   }else{
     const cols = COLS.filter(c=>!isHidden(c.id));
     const head = `<tr><th class="p-idx">#</th>${cols.map(c=>`<th>${esc(c.name)}</th>`).join("")}<th class="p-op">操作</th></tr>`;
