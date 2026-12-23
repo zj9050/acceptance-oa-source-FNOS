@@ -4,7 +4,7 @@
 
 技术栈：Flask + SQLite 单容器，自带离线第三方依赖与中文字体，空库开箱即用。
 
-> 当前版本：**2.0.43**。本仓库 `main` 分支为业务源码；镜像、离线安装包与证书工具在 GitHub Release 与 GHCR 提供。
+> 当前版本：**2.0.44**。本仓库 `main` 分支为业务源码；镜像、离线安装包与证书工具在 GitHub Release 与 GHCR 提供。
 
 ---
 
@@ -68,19 +68,19 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `performance-oa-2.0.43.fpk` | 飞牛 fnOS 安装包：内含离线镜像、完整源码副本、证书与安装向导；一个包内即可建多张数据表。 |
-| `performance-oa-2.0.43-DockerDesktop.zip` | 纯 PC / 服务器 Docker Desktop 离线部署包：内含离线镜像、完整源码、启动/停止/重启脚本与部署指南，解压后双击脚本即可运行，支持多实例。 |
-| `performance-oa-2.0.43.tar.gz` | 离线 Docker 镜像（`docker save` 产物），用于无网环境 `docker load` 加载。 |
+| `performance-oa-2.0.44.fpk` | 飞牛 fnOS 安装包：内含离线镜像、完整源码副本、证书与安装向导；一个包内即可建多张数据表。 |
+| `performance-oa-2.0.44-DockerDesktop.zip` | 纯 PC / 服务器 Docker Desktop 离线部署包：内含离线镜像、完整源码、启动/停止/重启脚本与部署指南，解压后双击脚本即可运行，支持多实例。 |
+| `performance-oa-2.0.44.tar.gz` | 离线 Docker 镜像（`docker save` 产物），用于无网环境 `docker load` 加载。 |
 | `OA-CA-Installer.exe` | Windows 一键把内网根证书导入「受信任的根证书颁发机构」，无需另带 `.crt` 文件。 |
 | 源码（本仓库 `main`） | 业务源码，供查阅与二次构建；离线依赖、字体、私钥与运行数据不入库（见 [SOURCE.md](SOURCE.md)）。 |
-| GHCR 镜像 | `ghcr.io/zj9050/performance-oa:2.0.43`（有网环境可直接拉取，另有 `latest` 标签）。 |
+| GHCR 镜像 | `ghcr.io/zj9050/performance-oa:2.0.44`（有网环境可直接拉取，另有 `latest` 标签）。 |
 
 ---
 
 ## 三、安装部署
 
 ### 方式一：飞牛 fnOS（推荐，fpk 包）
-1. 在应用中心上传 `performance-oa-2.0.43.fpk`。
+1. 在应用中心上传 `performance-oa-2.0.44.fpk`。
 2. 安装向导中填写：
    - **应用名称（应用内）**：仅用于工作台标题、浏览器标签页与导出文件名，默认「验收统计OA」。
    - **访问端口**：默认 `10000`，被占用时改为其他 1024–65535 的可用端口。
@@ -90,18 +90,18 @@
 
 ### 方式二：PC / 服务器 Docker（离线镜像）
 
-> 不想敲命令：直接下载 `performance-oa-2.0.43-DockerDesktop.zip`，解压到本地后双击 `启动OA.bat` 即可（Windows / macOS 脚本与说明见包内 `README-DockerDesktop.md`）。
+> 不想敲命令：直接下载 `performance-oa-2.0.44-DockerDesktop.zip`，解压到本地后双击 `启动OA.bat` 即可（Windows / macOS 脚本与说明见包内 `README-DockerDesktop.md`）。
 
 1. 加载离线镜像：
    ```bash
-   docker load -i performance-oa-2.0.43.tar.gz
+   docker load -i performance-oa-2.0.44.tar.gz
    ```
 2. 用 compose 或 `docker run` 启动，容器内工作目录 `/app/data` 用于持久化数据库与附件，需挂载到宿主机目录；监听端口由环境变量 `APP_PORT` 指定（容器内默认 8080）。
 3. 环境变量：`DATA_DIR=/app/data`、`APP_PORT=<宿主端口>`、`EXTRA_SANS=<额外域名/IP，可选>`。
 
 ### 方式三：有网环境拉取 GHCR 镜像
 ```bash
-docker pull ghcr.io/zj9050/performance-oa:2.0.43
+docker pull ghcr.io/zj9050/performance-oa:2.0.44
 ```
 
 ---

@@ -769,6 +769,9 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
 /* 系统开启“减弱动态效果”时，关闭过渡与位移动画，仅保留必要的显隐 */
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{transition-duration:.01ms !important;animation-duration:.01ms !important;animation-iteration-count:1 !important;scroll-behavior:auto !important}
+  /* 忙碌指示属于必要进行中反馈，保留持续旋转 / 滑动，不随减弱动态效果禁用 */
+  .busy-spinner{animation:busySpin .8s linear infinite !important}
+  .busy-bar-inner{animation:busySlide 1.1s ease-in-out infinite !important}
 }
 </style>
 </head>
