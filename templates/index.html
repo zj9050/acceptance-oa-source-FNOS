@@ -1525,7 +1525,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
   <div class="modal" style="width:920px;max-width:94vw">
     <div class="modal-head"><h3>待导出清单</h3><button class="close-x" onclick="closePending()">×</button></div>
     <div class="modal-body">
-      <div class="hint">清单仅包含勾选后通过「加入待导出」收进的记录；按加入先后排序，重复加入自动跳过。导出范围为当前数据表。</div>
+      <div class="hint">清单仅显示加入时框选的列；整列选择会收进当前筛选下所有页的所选列，重复加入自动跳过，已在清单的记录会合并列范围。导出范围为当前数据表。</div>
       <div id="pendingBody"></div>
     </div>
     <div class="modal-foot">
@@ -4277,21 +4277,27 @@ function pendingSnap(rec){
   return "（空记录）";
 }
 async function addCheckedToPending(){
-  if(selectedIds.size===0){ toast("请先勾选要加入待导出的记录","warn"); return; }
+  if(!viewRows.length){ toast("当前没有可加入的记录","warn"); return; }
   const picked = selectedExport();
   const cols = (picked.cols&&picked.cols.length)?picked.cols.slice():[];
   if(!cols.length){ toast("所选区域没有可导出的列","warn"); return; }
-  let all;
-  try{ all = await fetchAllFilteredRecords(); }
-  catch(e){ toast("拉取记录失败："+(e.message||e),"err"); return; }
-  if(!all.length){ toast("当前筛选下没有可加入的记录","warn"); return; }
-  const checkSet = new Set([...selectedIds].map(String));
-  const inAll = new Set(all.map(r=>String(r.id)));
+  // 整列/整表选择或无选区：取筛选结果所有页；局部选区只取框中的行
+  const cross = picked.allRows || !hasSelection();
+  let target;
+  if(cross){
+    let all;
+    try{ all = await fetchAllFilteredRecords(); }
+    catch(e){ toast("拉取记录失败："+(e.message||e),"err"); return; }
+    if(!all.length){ toast("当前筛选下没有可加入的记录","warn"); return; }
+    target = all;
+  }else{
+    target = picked.rows;
+    if(!target || !target.length){ toast("请先框选要加入的单元格区域","warn"); return; }
+  }
   const exist = pendingIdSet();
   const added = []; let merged = 0;
-  all.forEach(rec=>{
+  target.forEach(rec=>{
     const k = String(rec.id);
-    if(!checkSet.has(k)) return;                 // 只加入勾选的行，未勾选记录不进清单
     const old = pendingList.find(p=>String(p.id)===k);
     if(old){
       old.cols = [...new Set([...(old.cols||[]), ...cols])];
@@ -4302,11 +4308,9 @@ async function addCheckedToPending(){
     exist.add(k); added.push(rec);
   });
   persistPending(); refreshPendingBar();
-  const missing = [...checkSet].filter(id=>!inAll.has(id)).length;
   const parts = [];
   if(added.length) parts.push(`已加入 ${added.length} 条待导出（${cols.length} 列）`);
   if(merged) parts.push(`${merged} 条已合并列范围`);
-  if(missing) parts.push(`${missing} 条勾选记录不在当前筛选结果中`);
   toast(parts.join("，") || "待导出清单未新增记录", added.length ? "ok" : "warn");
 }
 function openPending(){ renderPending(); $("pendingMask").classList.add("show"); }
@@ -4314,17 +4318,21 @@ function closePending(){ $("pendingMask").classList.remove("show"); }
 function renderPending(){
   const body = $("pendingBody"); if(!body) return;
   if(!pendingList.length){
-    body.innerHTML = '<div class="pending-empty">暂无待导出记录，先在表格勾选记录，再点「加入待导出」</div>';
+    body.innerHTML = '<div class="pending-empty">暂无待导出记录，先在表格框选要加入的列（或记录），再点「加入待导出」</div>';
   }else{
-    const cols = COLS.filter(c=>!isHidden(c.id));
+    const unionColIds = [...new Set(pendingList.flatMap(p=>(p.cols||[]).map(String)))];
+    const cols = COLS.filter(c=>unionColIds.includes(String(c.id)) && !isHidden(c.id));
     const head = `<tr><th class="p-idx">#</th>${cols.map(c=>`<th>${esc(c.name)}</th>`).join("")}<th class="p-op">操作</th></tr>`;
     const rows = pendingList.map((p,i)=>{
-      const hasSnap = p.v && Object.keys(p.v).length;
       const rec = {v:p.v||{}, att:p.att||{}};
+      const hasSnap = p.v && Object.keys(p.v).length;
+      const mine = new Set((p.cols||[]).map(String));
       const cells = cols.map((c,ci)=>{
         let val = "";
-        if(hasSnap) val = cellValue(rec,c);
-        else if(ci===0) val = p.snap||"（记录）";
+        if(mine.has(String(c.id))){
+          if(hasSnap) val = cellValue(rec,c);
+          else if(ci===0) val = p.snap||"（记录）";
+        }
         return `<td><span class="p-cell" title="${esc(val)}">${esc(val)}</span></td>`;
       }).join("");
       return `<tr><td class="p-idx">${i+1}</td>${cells}<td class="p-op"><button class="btn ghost sm" onclick="removePending('${p.id}')">移除</button></td></tr>`;
