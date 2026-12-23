@@ -4,7 +4,7 @@
 
 技术栈：Flask + SQLite 单容器，自带离线第三方依赖与中文字体，空库开箱即用。
 
-> 当前版本：**2.0.42**。本仓库 `main` 分支为业务源码；镜像、离线安装包与证书工具在 GitHub Release 与 GHCR 提供。
+> 当前版本：**2.0.43**。本仓库 `main` 分支为业务源码；镜像、离线安装包与证书工具在 GitHub Release 与 GHCR 提供。
 
 ---
 
@@ -23,7 +23,11 @@
 ### 3. 录入与浏览
 - 表格首行内嵌待填行，也可在弹窗中编辑记录；单元格内支持回车换行，行高按内容自适应。
 - 双击记录进入详情页，支持「行模式 / 列模式」两种布局切换；长文本完整展示、超长内容悬停弹窗查看。
-- 工具栏、表头吸顶固定，分页栏吸底固定；列宽可拖拽，管理员可保存默认列宽并对所有账号生效。
+- 工具栏、表头吸顶固定，分页栏吸底固定；列宽可拖拽，管理员可保存全局默认列宽作为所有人基线，每个账号也可再覆盖自己的列宽。
+
+### 3.1 个人偏好（按账号独立保存）
+- 「界面与显示」「导出与打印」两页的全部选项（插入位置、详情布局、行显示、列宽、Excel 格式、PDF 版式 / 标题 / 水印）对所有角色开放，按当前账号独立保存。
+- 各账号的偏好互不影响，下次登录自动沿用本人上次选择；未做个人调整时沿用全局基线。账号权限、备份存储、安全访问等管理项仍仅超级管理员可改。
 
 ### 4. 检索与筛选
 - 全局关键词检索，同时覆盖文本、数字值、日期规范化值与拼音（支持拼音首字母 / 全拼）。
@@ -64,19 +68,19 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `performance-oa-2.0.42.fpk` | 飞牛 fnOS 安装包：内含离线镜像、完整源码副本、证书与安装向导；一个包内即可建多张数据表。 |
-| `performance-oa-2.0.42-DockerDesktop.zip` | 纯 PC / 服务器 Docker Desktop 离线部署包：内含离线镜像、完整源码、启动/停止/重启脚本与部署指南，解压后双击脚本即可运行，支持多实例。 |
-| `performance-oa-2.0.42.tar.gz` | 离线 Docker 镜像（`docker save` 产物），用于无网环境 `docker load` 加载。 |
+| `performance-oa-2.0.43.fpk` | 飞牛 fnOS 安装包：内含离线镜像、完整源码副本、证书与安装向导；一个包内即可建多张数据表。 |
+| `performance-oa-2.0.43-DockerDesktop.zip` | 纯 PC / 服务器 Docker Desktop 离线部署包：内含离线镜像、完整源码、启动/停止/重启脚本与部署指南，解压后双击脚本即可运行，支持多实例。 |
+| `performance-oa-2.0.43.tar.gz` | 离线 Docker 镜像（`docker save` 产物），用于无网环境 `docker load` 加载。 |
 | `OA-CA-Installer.exe` | Windows 一键把内网根证书导入「受信任的根证书颁发机构」，无需另带 `.crt` 文件。 |
 | 源码（本仓库 `main`） | 业务源码，供查阅与二次构建；离线依赖、字体、私钥与运行数据不入库（见 [SOURCE.md](SOURCE.md)）。 |
-| GHCR 镜像 | `ghcr.io/zj9050/performance-oa:2.0.42`（有网环境可直接拉取，另有 `latest` 标签）。 |
+| GHCR 镜像 | `ghcr.io/zj9050/performance-oa:2.0.43`（有网环境可直接拉取，另有 `latest` 标签）。 |
 
 ---
 
 ## 三、安装部署
 
 ### 方式一：飞牛 fnOS（推荐，fpk 包）
-1. 在应用中心上传 `performance-oa-2.0.42.fpk`。
+1. 在应用中心上传 `performance-oa-2.0.43.fpk`。
 2. 安装向导中填写：
    - **应用名称（应用内）**：仅用于工作台标题、浏览器标签页与导出文件名，默认「验收统计OA」。
    - **访问端口**：默认 `10000`，被占用时改为其他 1024–65535 的可用端口。
@@ -86,18 +90,18 @@
 
 ### 方式二：PC / 服务器 Docker（离线镜像）
 
-> 不想敲命令：直接下载 `performance-oa-2.0.42-DockerDesktop.zip`，解压到本地后双击 `启动OA.bat` 即可（Windows / macOS 脚本与说明见包内 `README-DockerDesktop.md`）。
+> 不想敲命令：直接下载 `performance-oa-2.0.43-DockerDesktop.zip`，解压到本地后双击 `启动OA.bat` 即可（Windows / macOS 脚本与说明见包内 `README-DockerDesktop.md`）。
 
 1. 加载离线镜像：
    ```bash
-   docker load -i performance-oa-2.0.42.tar.gz
+   docker load -i performance-oa-2.0.43.tar.gz
    ```
 2. 用 compose 或 `docker run` 启动，容器内工作目录 `/app/data` 用于持久化数据库与附件，需挂载到宿主机目录；监听端口由环境变量 `APP_PORT` 指定（容器内默认 8080）。
 3. 环境变量：`DATA_DIR=/app/data`、`APP_PORT=<宿主端口>`、`EXTRA_SANS=<额外域名/IP，可选>`。
 
 ### 方式三：有网环境拉取 GHCR 镜像
 ```bash
-docker pull ghcr.io/zj9050/performance-oa:2.0.42
+docker pull ghcr.io/zj9050/performance-oa:2.0.43
 ```
 
 ---

@@ -970,7 +970,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
 
       <div class="setting-card" data-group="display">
         <div class="section-title">记录详情页布局</div>
-        <div class="hint">设置双击记录打开的详情弹窗中，字段名与内容的排列方式；保存后对所有账号生效。</div>
+        <div class="hint">设置双击记录打开的详情弹窗中，字段名与内容的排列方式；按当前账号保存，下次登录仍保持本次选择。</div>
         <div class="field">
           <label>详情页显示方式</label>
           <select id="setDetailLayout">
@@ -985,7 +985,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
 
       <div class="setting-card" id="adminRowDisplayBlock" data-group="display">
         <div class="section-title">表格行内容显示</div>
-        <div class="hint">设置每条记录在表格中最多显示的行数，以及表头与表内文字的对齐方式；保存后对所有账号生效。填 0 表示不限制行数。</div>
+        <div class="hint">设置每条记录在表格中最多显示的行数，以及表头与表内文字的对齐方式；按当前账号保存，下次登录仍保持本次选择。填 0 表示不限制行数。</div>
         <div class="field">
           <label>每行最多显示行数（1–20，0 为不限制）</label>
           <input type="number" id="setMaxLines" min="0" max="20" step="1">
@@ -1018,7 +1018,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
       <div class="export-col">
       <div class="setting-card" data-group="export">
         <div class="section-title">导出 Excel 格式</div>
-        <div class="hint">设置导出文件的默认排版，保存后对所有账号的导出文件生效。</div>
+        <div class="hint">设置本人导出文件的排版偏好；按当前账号保存，下次导出沿用本次设置。</div>
         <div class="filter-actions" style="gap:24px;margin-top:0;margin-bottom:8px">
           <span class="chk-inline"><input type="checkbox" id="setAutoRow"> 自动调整行高（按换行后的内容行数自适应）</span>
           <span class="chk-inline"><input type="checkbox" id="setWrap"> 自动换行</span>
@@ -1040,7 +1040,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
 
       <div class="setting-card" data-group="export">
         <div class="section-title">PDF 版式与字体</div>
-        <div class="hint">设置导出 PDF 的纸张方向、字体、粗细、字号与单元格对齐方式，保存后对所有账号的 PDF 导出生效。</div>
+        <div class="hint">设置本人导出 PDF 的纸张方向、字体、粗细、字号与单元格对齐方式；按当前账号保存，下次导出沿用本次设置。</div>
         <div class="form-grid">
           <div class="field"><label>纸张方向</label>
             <select id="setPdfOrient" onchange="refreshWmPreview()">
@@ -1198,7 +1198,7 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
 
       <div class="setting-card" id="colWidthBlock" data-group="display">
         <div class="section-title">表格列宽</div>
-        <div class="hint">为每一列设置固定显示宽度（60–600 px），保存后对所有账号的表格生效；留空由系统自动分配。也可直接在表头拖拽分隔线调整，管理员拖拽结果会自动保存。</div>
+        <div class="hint">为本人表格中每一列设置显示宽度（60–600 px），按当前账号保存，下次登录保持；留空由系统自动分配。也可直接在表头拖拽分隔线调整，结果自动保存到本人。</div>
         <div id="colWidthRows" class="cw-grid"></div>
         <div class="filter-actions" style="margin-top:8px">
           <button class="btn pref-save" onclick="saveColWidths()">保存列宽</button>
@@ -1749,7 +1749,7 @@ let headAnchor = null;
 let lastClick = {key:"", t:0};
 let resizing = null;
 let COL_W = [];
-let colWidths = {};   // 服务端持久化的列宽 {cid: px}，对所有账号生效
+let colWidths = {};   // 服务端持久化的当前账号列宽覆盖 {cid: px}（基线为管理员全局默认）
 
 // 列编辑弹窗状态
 let editingColId = null;
@@ -2675,7 +2675,7 @@ function computeColWidths(){
   COL_W = pref.map(Math.round);
 }
 
-// ---------- 列宽持久化（管理员保存，对所有账号生效） ----------
+// ---------- 列宽持久化（个人覆盖；管理员可另存全局默认） ----------
 function colWidthPayload(){
   const widths = {};
   COLS.forEach((c,i)=>{ widths[String(c.id)] = Math.max(60, Math.min(600, COL_W[i] || 120)); });
@@ -2688,25 +2688,24 @@ async function persistColWidths(){
       body:JSON.stringify({col_widths:colWidthPayload()})});
   }catch(e){}
 }
-// 工具栏：把当前各列宽保存为所有账号的默认列宽（仅管理员）
+// 工具栏：管理员把当前各列宽保存为所有账号的全局默认列宽；普通账号此按钮不显示。
 async function saveCurrentColWidths(){
   const widths = colWidthPayload();
   try{
     const r = await fetch("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({col_widths:widths})});
+      body:JSON.stringify({col_widths:widths, col_widths_scope:"global"})});
     const d = await r.json();
     if(d.ok){ colWidths = Object.assign({}, colWidths, widths); renderColWidths(); }
-    toast(d.msg || "当前列宽已保存，对所有账号生效", d.ok ? "ok" : "err");
+    toast(d.msg || "全局默认列宽已保存", d.ok ? "ok" : "err");
   }catch(e){ toast("保存失败："+e,"err"); }
 }
 function renderColWidths(){
   const box = $("colWidthRows"); if(!box) return;
   box.innerHTML = COLS.map((c,i)=>{
     const w = colWidths[String(c.id)] ?? COL_W[i] ?? 120;
-    const dis = ME.role!=="admin" ? "disabled" : "";
     return `<div class="cw-row">
       <span class="cw-label">${esc(c.name)}</span>
-      <input type="number" class="cw-input" min="60" max="600" step="10" ${dis} data-cid="${esc(String(c.id))}" value="${w}">
+      <input type="number" class="cw-input" min="60" max="600" step="10" data-cid="${esc(String(c.id))}" value="${w}">
       <span class="cw-unit">px</span>
     </div>`;
   }).join("");
@@ -3087,7 +3086,7 @@ function bindHeader(){
     scheduleRender(true);
   });
   document.addEventListener("mouseup", ()=>{
-    if(resizing && ME.role==="admin") persistColWidths();
+    if(resizing) persistColWidths();
     resizing = null;
   });
 }
@@ -4689,17 +4688,16 @@ async function confirmRollback(){
 // ---------- 视图切换 ----------
 function applySettingsRole(){
   const isAdmin = ME.role==="admin";
-  $("adminUserBlock").style.display = isAdmin ? "" : "none";
-  $("adminBackupBlock").style.display = isAdmin ? "" : "none";
-  $("adminLocalBackupBlock").style.display = isAdmin ? "" : "none";
-  $("adminCloudBackupBlock").style.display = isAdmin ? "" : "none";
-  $("adminHttpsBlock").style.display = isAdmin ? "" : "none";
-  $("adminRowDisplayBlock").style.display = isAdmin ? "" : "none";
-  $("historyBlock").style.display = isAdmin ? "" : "none";
-  document.querySelectorAll("#settingsView .pref-save").forEach(b=>{ b.style.display = isAdmin ? "" : "none"; });
+  const adminIds = ["adminUserBlock","adminBackupBlock","adminLocalBackupBlock",
+    "adminCloudBackupBlock","adminHttpsBlock","historyBlock"];
+  // 全局管理卡片：仅超级管理员可见；偏好卡片（界面与显示 / 导出与打印）所有角色可见
+  adminIds.forEach(id=>{ const el=$(id); if(el) el.style.display = isAdmin ? "" : "none"; });
+  const inAdmin = el => adminIds.some(id => el.closest("#"+id));
   document.querySelectorAll("#settingsView input,#settingsView select,#settingsView textarea").forEach(el=>{
-    if(el.closest("#adminUserBlock") || el.closest("#adminBackupBlock") || el.closest("#adminLocalBackupBlock") || el.closest("#adminCloudBackupBlock") || el.closest("#adminHttpsBlock")) return;
-    el.disabled = !isAdmin;
+    el.disabled = inAdmin(el) ? !isAdmin : false;
+  });
+  document.querySelectorAll("#settingsView .pref-save").forEach(b=>{
+    b.style.display = (!inAdmin(b) || isAdmin) ? "" : "none";
   });
 }
 

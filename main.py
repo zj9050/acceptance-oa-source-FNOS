@@ -720,9 +720,57 @@ def get_settings():
     return out
 
 
+# 按账号独立保存的个人偏好（「界面与显示」「导出与打印」两页）；其余为全局管理项。
+PREF_KEYS = {
+    "export_format", "pdf_watermark", "pdf_title", "pdf_layout",
+    "insert_position", "detail_layout", "row_display", "col_widths",
+}
+
+
+def _current_uid():
+    u = current_user()
+    uid = u.get("id")
+    if uid is None and u.get("username"):
+        uid = _user_id_by_name(u.get("username"))
+    return uid
+
+
+def get_user_settings(uid=None):
+    """合并当前账号偏好：全局基线（管理员默认/旧配置）← 系统默认，再由个人偏好覆盖。"""
+    out = get_settings()
+    if uid is None:
+        uid = _current_uid()
+    if uid is None:
+        return out
+    conn = db()
+    try:
+        rows = conn.execute("SELECT key, value FROM user_settings WHERE user_id=?", (uid,)).fetchall()
+    finally:
+        conn.close()
+    for key, raw in rows:
+        if key not in PREF_KEYS or not raw:
+            continue
+        try:
+            out[key] = json.loads(raw)
+        except Exception:
+            pass
+    return out
+
+
+def save_user_setting(uid, key, value):
+    if uid is None:
+        return
+    conn = db()
+    conn.execute(
+        "INSERT INTO user_settings(user_id, key, value) VALUES(?, ?, ?) "
+        "ON CONFLICT(user_id, key) DO UPDATE SET value=excluded.value",
+        (uid, key, json.dumps(value, ensure_ascii=False)))
+    conn.commit(); conn.close()
+
+
 def insert_position():
-    """新增/导入记录插入位置：first=首位（最前），last=末尾（最后）。"""
-    return get_settings().get("insert_position", {}).get("position", "first")
+    """新增/导入记录插入位置：first=首位（最前），last=末尾（最后）；按当前账号偏好。"""
+    return get_user_settings().get("insert_position", {}).get("position", "first")
 
 
 _INVALID_FN = re.compile(r'[\\/:*?"<>|]')
@@ -867,6 +915,12 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_records_created ON records(created_at);
     CREATE INDEX IF NOT EXISTS idx_records_updated ON records(updated_at);
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS user_settings(
+        user_id INTEGER NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT DEFAULT '',
+        PRIMARY KEY(user_id, key)
+    );
     CREATE TABLE IF NOT EXISTS audit_log(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ts TEXT,
@@ -1608,6 +1662,7 @@ def delete_user(uid):
         if admin_cnt <= 1:
             conn.close(); return jsonify({"ok": False, "msg": "至少保留一个超级管理员"}), 400
     conn.execute("DELETE FROM grants WHERE user_id=?", (uid,))
+    conn.execute("DELETE FROM user_settings WHERE user_id=?", (uid,))
     conn.execute("DELETE FROM users WHERE id=?", (uid,))
     conn.commit(); conn.close()
     log_action("删除账号", row["username"])
@@ -3327,7 +3382,7 @@ def export_excel():
         picked = [c["name"] for c in cols]
     if not picked:
         picked = [c["name"] for c in cols]
-    st = get_settings()["export_format"]
+    st = get_user_settings()["export_format"]
     font_name = st.get("font_name") or "微软雅黑"
     try:
         font_size = int(st.get("font_size") or 11)
@@ -3487,7 +3542,7 @@ def export_pdf():
         return jsonify({"ok": False, "msg": "无权导出该数据表"}), 403
     body = request.get_json(force=True) or {}
     req_cols = body.get("cols") or []
-    settings = get_settings()
+    settings = get_user_settings()
     cols = load_columns(bid)
     rows_in = _export_rows(body, cols, bid)
     name_by_id = {str(c["id"]): c["name"] for c in cols}
@@ -3550,16 +3605,18 @@ def download_ca_cert():
 @app.route("/api/settings", methods=["GET"])
 @login_required
 def get_settings_api():
-    s = get_settings()
+    s = get_user_settings()
     # 以当前实际生效的数据目录为准展示
     s["storage"] = {"path": DATA_DIR}
     return jsonify({"ok": True, "settings": s})
 
 
 @app.route("/api/settings", methods=["PUT"])
-@admin_required
+@login_required
 def save_settings_api():
     body = request.get_json(force=True) or {}
+    uid = _current_uid()
+    admin = is_admin()
 
     exp = body.get("export_format")
     if isinstance(exp, dict):
@@ -3572,7 +3629,7 @@ def save_settings_api():
         except (TypeError, ValueError):
             merged["font_size"] = 11
         merged["font_size"] = max(8, min(16, merged["font_size"]))
-        save_setting("export_format", merged)
+        save_user_setting(uid, "export_format", merged)
 
     wm = body.get("pdf_watermark")
     if isinstance(wm, dict):
@@ -3620,13 +3677,13 @@ def save_settings_api():
             m["v_offset"] = 0; m["h_offset"] = 0
         m["apply_to"] = wm.get("apply_to") if wm.get("apply_to") in ("all", "first") else "all"
         m["color"] = str(wm.get("color", m["color"]))
-        save_setting("pdf_watermark", m)
+        save_user_setting(uid, "pdf_watermark", m)
 
     title = body.get("pdf_title")
     if isinstance(title, dict):
         m = dict(PDF_TITLE_DEFAULTS)
         m["text"] = str(title.get("text", m["text"]))[:50]
-        save_setting("pdf_title", m)
+        save_user_setting(uid, "pdf_title", m)
 
     layout = body.get("pdf_layout")
     if isinstance(layout, dict):
@@ -3644,16 +3701,16 @@ def save_settings_api():
         except (TypeError, ValueError):
             m["font_size"] = 12
         m["font_size"] = max(9, min(28, m["font_size"]))
-        save_setting("pdf_layout", m)
+        save_user_setting(uid, "pdf_layout", m)
 
     https = body.get("https")
-    if isinstance(https, dict):
+    if admin and isinstance(https, dict):
         m = dict(HTTPS_DEFAULTS)
         m["enabled"] = bool(https.get("enabled", m["enabled"]))
         save_setting("https", m)
 
     es = body.get("extra_sans")
-    if isinstance(es, dict):
+    if admin and isinstance(es, dict):
         raw = str(es.get("hosts", ""))
         parts = [p.strip() for p in re.split(r"[,，\s]+", raw) if p.strip()]
         clean = []
@@ -3669,10 +3726,10 @@ def save_settings_api():
     if isinstance(ip, dict):
         pos = ip.get("position")
         if pos in ("first", "last"):
-            save_setting("insert_position", {"position": pos})
+            save_user_setting(uid, "insert_position", {"position": pos})
 
     hs = body.get("history")
-    if isinstance(hs, dict):
+    if admin and isinstance(hs, dict):
         try:
             days = int(hs.get("retention_days", 30))
         except (TypeError, ValueError):
@@ -3685,11 +3742,11 @@ def save_settings_api():
     if isinstance(dl, dict):
         mode = dl.get("mode", "column")
         mode = mode if mode in ("column", "row") else "column"
-        save_setting("detail_layout", {"mode": mode})
+        save_user_setting(uid, "detail_layout", {"mode": mode})
 
     rd = body.get("row_display")
     if isinstance(rd, dict):
-        prev = get_settings().get("row_display", {})
+        prev = get_user_settings().get("row_display", {})
         try:
             ml = int(rd.get("max_lines", prev.get("max_lines", 0)))
         except (TypeError, ValueError):
@@ -3704,11 +3761,13 @@ def save_settings_api():
         except (TypeError, ValueError):
             indent = 0
         indent = max(0, min(50, indent))
-        save_setting("row_display", {"max_lines": ml, "h_align": h_align, "v_align": v_align, "indent": indent})
+        save_user_setting(uid, "row_display", {"max_lines": ml, "h_align": h_align, "v_align": v_align, "indent": indent})
 
     cw = body.get("col_widths")
     if isinstance(cw, dict):
-        existing = dict(get_settings().get("col_widths") or {})
+        # admin 显式指定 global 时写入全局默认列宽（所有人基线）；其余写入当前账号个人覆盖。
+        global_scope = admin and body.get("col_widths_scope") == "global"
+        existing = {} if global_scope else dict(get_user_settings().get("col_widths") or {})
         valid_cols = {str(c["id"]) for c in load_columns()}
         widths = {}
         for cid, val in cw.items():
@@ -3725,19 +3784,22 @@ def save_settings_api():
         # 同时剔除已被删除列的孤儿记录。
         merged = {k: v for k, v in existing.items() if k in valid_cols}
         merged.update(widths)
-        save_setting("col_widths", merged)
+        if global_scope:
+            save_setting("col_widths", merged)
+        else:
+            save_user_setting(uid, "col_widths", merged)
 
     cw_remove = body.get("col_widths_remove")
     if isinstance(cw_remove, list):
-        existing = dict(get_settings().get("col_widths") or {})
+        existing = dict(get_user_settings().get("col_widths") or {})
         valid_cols = {str(c["id"]) for c in load_columns()}
         for cid in cw_remove:
             existing.pop(str(cid), None)
         existing = {k: v for k, v in existing.items() if k in valid_cols}
-        save_setting("col_widths", existing)
+        save_user_setting(uid, "col_widths", existing)
 
     storage = body.get("storage")
-    if isinstance(storage, dict):
+    if admin and isinstance(storage, dict):
         new_path = os.path.normpath(str(storage.get("path", "")).strip().rstrip("/\\"))
         if not new_path or not os.path.isabs(new_path):
             return jsonify({"ok": False, "msg": "存储目录必须是容器内绝对路径"}), 400
@@ -4167,6 +4229,8 @@ def clear_all_data():
             conn.execute("DELETE FROM settings WHERE key=?", (key,))
         # 备份历史不属于默认设置，清库后一并清除，避免残留指向已删数据的记录
         conn.execute("DELETE FROM settings WHERE key='backup_history'")
+        # 个人偏好随账号一并清除，避免残留已删除账号的偏好
+        conn.execute("DELETE FROM user_settings")
         conn.commit()
     except Exception as e:
         try:
