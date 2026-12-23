@@ -207,12 +207,12 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .setting-tab:hover{color:var(--text)}
 .setting-tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
 .setting-card.group-hidden{display:none!important}
-.settings-grid{column-count:3;column-gap:9px}
-.export-grid{column-span:all;display:flex;gap:9px;align-items:flex-start;margin-bottom:9px}
-.export-col{flex:1;min-width:0;display:flex;flex-direction:column;gap:9px}
+.settings-grid{display:flex;flex-direction:column;gap:8px}
+.export-grid{display:flex;flex-direction:column;gap:8px;margin-bottom:0}
+.export-col{display:flex;flex-direction:column;gap:8px;min-width:0}
 .export-grid .setting-card{margin-bottom:0}
-.setting-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:11px 12px 10px;box-shadow:var(--shadow);min-width:0;display:inline-block;width:100%;break-inside:avoid;margin-bottom:9px}
-.setting-card.wide{column-span:all;display:block}
+.setting-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:10px 12px 9px;box-shadow:var(--shadow);min-width:0;display:block;width:100%;margin-bottom:0}
+.setting-card.wide{display:block}
 /* 账号与数据表权限 合并表 */
 .auth-merge-table{width:100%;table-layout:auto;min-width:766px}
 .auth-merge-table th,.auth-merge-table td{white-space:nowrap}
@@ -227,12 +227,12 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .auth-merge-table .row-actions .btn{flex:none}
 .auth-merge-table .row-actions .btn.sm{padding:4px 8px;font-size:12px}
 .setting-card .section-title{font-size:14px;margin-bottom:1px}
-.setting-card .hint{margin-top:3px;margin-bottom:7px;line-height:1.45}
-.setting-card .field{margin-bottom:9px}
+.setting-card .hint{margin-top:3px;margin-bottom:6px;line-height:1.4}
+.setting-card .field{margin-bottom:8px}
 .setting-card .field:last-child{margin-bottom:0}
-.setting-card .field label{margin-bottom:5px;font-size:12.5px}
-.setting-card .form-grid{gap:8px 12px}
-.setting-card .filter-actions{margin-top:9px;gap:8px}
+.setting-card .field label{margin-bottom:4px;font-size:12.5px}
+.setting-card .form-grid{gap:7px 12px}
+.setting-card .filter-actions{margin-top:8px;gap:8px}
 .setting-card .field input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=color]):not([type=range]),
 .setting-card .field select,
 .setting-card .form-grid input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=color]):not([type=range]),
@@ -292,8 +292,8 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 @media (max-width:900px){
   .bk-history .bk-h-row{gap:6px 8px;padding:7px 10px}
 }
-@media (max-width:1280px){.settings-grid{column-count:2}.export-grid{flex-wrap:wrap}.export-col{flex:1 1 45%}.setting-card .cw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:900px){.settings-grid{column-count:1}.export-col{flex:1 1 100%}.setting-card .cw-grid{grid-template-columns:repeat(1,minmax(0,1fr))}}
+@media (max-width:1280px){.setting-card .cw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:900px){.setting-card .cw-grid{grid-template-columns:repeat(1,minmax(0,1fr))}}
 
 /* 筛选条 */
 .filter-bar{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:22px 18px 16px;box-shadow:var(--shadow);margin-bottom:14px;flex:none}
