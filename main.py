@@ -4058,6 +4058,14 @@ def restore_backup():
         if os.path.isdir(UPLOAD_DIR):
             shutil.copytree(UPLOAD_DIR, os.path.join(safety, "uploads"), dirs_exist_ok=True)
 
+        # 恢复前留存现有账号与授权快照，避免空账号/异常备份包把用户体系清空、密码丢失
+        snap_conn = db()
+        old_users = [dict(r) for r in snap_conn.execute(
+            "SELECT id,username,password,role,display FROM users").fetchall()]
+        old_grants = [dict(r) for r in snap_conn.execute(
+            "SELECT user_id,board_id,perm FROM grants").fetchall()]
+        snap_conn.close()
+
         _replace_db_file(new_db)
         # 读取备份包清单，区分全量 / 增量
         manifest = {}
@@ -4086,10 +4094,33 @@ def restore_backup():
                     sp = os.path.join(up_dir, fn)
                     if os.path.isfile(sp):
                         shutil.copy2(sp, os.path.join(UPLOAD_DIR, fn))
+        # 账号体系保护：先于 init_db 判定备份包 users 是否为空（init_db 会补默认账号，
+        # 若放在其后判定会被默认账号干扰而误判为非空）。空账号/异常包则回填恢复前留存的
+        # 现有账号与授权，避免用户体系清空、密码丢失需重新设置。
+        pre_conn = db()
+        was_empty = pre_conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+        if was_empty:
+            for u in old_users:
+                pre_conn.execute(
+                    "INSERT OR REPLACE INTO users(id,username,password,role,display) VALUES(?,?,?,?,?)",
+                    (u["id"], u["username"], u["password"], u["role"], u["display"]))
+            for g in old_grants:
+                pre_conn.execute(
+                    "INSERT OR REPLACE INTO grants(user_id,board_id,perm) VALUES(?,?,?)",
+                    (g["user_id"], g["board_id"], g["perm"]))
+            pre_conn.commit()
+        pre_conn.close()
         # 旧备份迁移兜底：补建数据表/授权表与归属列，兜底默认表（幂等）
         init_db()
         conn = db()
         _backfill_seq(conn)
+        # 包内账号密码为空时，用恢复前同名账号密码兜底（仅非空账号包需要）
+        if not was_empty:
+            old_pwd = {u["username"]: u["password"] for u in old_users}
+            for r in conn.execute("SELECT id,username,password FROM users").fetchall():
+                if not r["password"] and r["username"] in old_pwd:
+                    conn.execute("UPDATE users SET password=? WHERE id=?",
+                                 (old_pwd[r["username"]], r["id"]))
         # 还原后不沿用旧备份里保存的列排序偏好，回到默认录入顺序（seq）
         conn.execute("DELETE FROM settings WHERE key=?", ("default_sort",))
         conn.commit()
