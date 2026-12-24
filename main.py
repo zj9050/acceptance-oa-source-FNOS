@@ -5,7 +5,7 @@
 原有账号分级、设置、导入导出、备份恢复等能力保持不变。
 """
 import os, io, json, uuid, datetime, re, zipfile, shutil, tempfile, sys, math, mimetypes, subprocess, threading, zlib, time, socket, queue
-import urllib.request, urllib.parse, urllib.error, base64, hashlib
+import urllib.request, urllib.parse, urllib.error, base64
 import xml.etree.ElementTree as ET
 from functools import wraps
 import sqlite3
@@ -375,12 +375,6 @@ def parse_file_list(raw):
         if att:
             out.append(att)
     return out
-
-
-def parse_file_value(raw):
-    """解析附件列值，返回首个附件 {name, file, size, mime} 或 None。"""
-    lst = parse_file_list(raw)
-    return lst[0] if lst else None
 
 
 def _att_files_of_record(data):
@@ -849,12 +843,6 @@ def _cache_slot(board_id):
     return _cache.setdefault(board_id, {"loaded": False, "cols": None, "records": None, "facets": {}})
 
 
-def _invalidate_file_owner():
-    global _file_owner_cache
-    with _file_owner_lock:
-        _file_owner_cache = None
-
-
 def invalidate_cache(board_id=None):
     with _cache_lock:
         if board_id is None:
@@ -863,6 +851,36 @@ def invalidate_cache(board_id=None):
             _cache.pop(board_id, None)
     # 附件归属索引为跨表全局缓存，重建需全表扫描，代价高；不再随普通写操作清空，
     # 由反查兜底补全缺失项，避免保存/删除后冷重建造成卡顿。
+
+
+def _cache_upsert(board_id, rid, row):
+    """写单条记录后增量更新内存缓存：缓存尚未加载则跳过；已加载则替换对应条目，
+    新增条目按 seq 保持原顺序，并清空已过期的 facet 统计。避免整表失效后下次读取全量重建。"""
+    slot = _cache_slot(board_id)
+    with _cache_lock:
+        if not slot["loaded"]:
+            return
+        rec = row_out(row, slot["cols"])
+        records = slot["records"]
+        for idx, r in enumerate(records):
+            if str(r["id"]) == str(rid):
+                records[idx] = rec
+                slot["facets"] = {}
+                return
+        records.append(rec)
+        records.sort(key=lambda r: (r.get("seq", 0), str(r["id"])))
+        slot["facets"] = {}
+
+
+def _cache_remove(board_id, ids):
+    """删除记录后从内存缓存增量剔除对应条目并清空 facet 统计；缓存未加载则跳过。"""
+    slot = _cache_slot(board_id)
+    with _cache_lock:
+        if not slot["loaded"]:
+            return
+        gone = {str(i) for i in ids}
+        slot["records"] = [r for r in slot["records"] if str(r["id"]) not in gone]
+        slot["facets"] = {}
 
 
 def _cached_records(board_id):
@@ -1886,7 +1904,8 @@ def row_out(row, cols):
     except Exception:
         data = {}
     out = {"id": row["id"], "v": {}, "num": {}, "dk": {}, "att": {},
-           "_py": row["_py"] or "", "created_at": row["created_at"] or "",
+           "_py": row["_py"] or "", "seq": row["seq"] if "seq" in row.keys() else 0,
+           "created_at": row["created_at"] or "",
            "updated_at": row["updated_at"] or "",
            "created_by": row["created_by"] or "", "updated_by": row["updated_by"] or ""}
     for c in cols:
@@ -2056,23 +2075,6 @@ def _sort_rows(rows, cols, sort_col, sort_dir):
     ordered = sorted(rows, key=sort_key, reverse=desc)
     ordered.sort(key=is_empty)
     return ordered
-
-
-def _stats(rows, cols):
-    out = {}
-    for c in cols:
-        if c["type"] != "number":
-            continue
-        cid = str(c["id"])
-        vals = [r["num"][cid] for r in rows if r["num"].get(cid) is not None]
-        out[cid] = {
-            "count": len(vals),
-            "sum": round(sum(vals), 4) if vals else None,
-            "avg": round(sum(vals) / len(vals), 4) if vals else None,
-            "min": min(vals) if vals else None,
-            "max": max(vals) if vals else None,
-        }
-    return out
 
 
 def _parse_filters(raw):
@@ -2405,8 +2407,8 @@ def list_records():
     pages = max(1, (total + page_size - 1) // page_size)
     page = min(page, pages)
     start = (page - 1) * page_size
-    # 浅拷贝本页行，剥离检索用拼音串，避免改动缓存对象
-    page_rows = [{k: v for k, v in r.items() if k != "_py"}
+    # 浅拷贝本页行，剥离检索用拼音串与内部排序权重，避免改动缓存对象、减少下发体积
+    page_rows = [{k: v for k, v in r.items() if k not in ("_py", "seq")}
                  for r in filtered[start:start + page_size]]
     # 校验前端勾选 id 仍存在于库中（跨页勾选 / 恢复备份后剔除失效 id）
     # 未传 checkedIds（首屏刷新，勾选尚在本地恢复）时不下发存活集合，
@@ -2471,7 +2473,9 @@ def create_record():
     _save_version(conn, rid, bid, "create", {}, vals, vals, actor, 0)
     conn.commit(); conn.close()
     _prune_versions()
-    invalidate_cache(bid)
+    _cache_upsert(bid, rid, {"id": rid, "data": json.dumps(vals, ensure_ascii=False),
+                             "_py": py, "seq": seq, "created_at": now, "updated_at": now,
+                             "created_by": actor, "updated_by": actor})
     _save_board_snapshot(bid, "create", actor)
     log_action("新增记录", f"表{bid} {rid}", _record_summary(vals, cols))
     return jsonify({"ok": True, "msg": "新增成功", "id": rid, "duplicates": dup})
@@ -2505,9 +2509,12 @@ def update_record(rid):
     conn.execute("UPDATE records SET data=?, _py=?, updated_at=?, updated_by=?, _dup=? WHERE id=?",
                  (json.dumps(vals, ensure_ascii=False), py, now, actor, _dup_key(vals, cols), rid))
     _save_version(conn, rid, bid, "update", before, vals, vals, actor, 0)
+    seq_val = row["seq"]; created_at_val = row["created_at"]; created_by_val = row["created_by"]
     conn.commit(); conn.close()
     _prune_versions()
-    invalidate_cache(bid)
+    _cache_upsert(bid, rid, {"id": rid, "data": json.dumps(vals, ensure_ascii=False), "_py": py,
+                             "seq": seq_val, "created_at": created_at_val, "updated_at": now,
+                             "created_by": created_by_val, "updated_by": actor})
     _save_board_snapshot(bid, "update", actor)
     log_action("编辑记录", f"表{bid} {rid}", _record_summary(vals, cols))
     return jsonify({"ok": True, "msg": "保存成功", "duplicates": dup})
@@ -2564,7 +2571,7 @@ def bulk_delete_records():
                     pass
     conn.commit(); conn.close()
     _prune_versions()
-    invalidate_cache(bid)
+    _cache_remove(bid, ids)
     _save_board_snapshot(bid, "bulk-delete", actor)
     log_action("批量删除", f"表{bid} {removed} 条", "IDs: " + ",".join(ids[:20]))
     return jsonify({"ok": True, "msg": f"已删除 {removed} 条记录", "removed": removed})
@@ -2605,7 +2612,7 @@ def delete_record(rid):
             except OSError:
                 pass
     conn.close()
-    invalidate_cache(bid)
+    _cache_remove(bid, [rid])
     _save_board_snapshot(bid, "delete", actor)
     log_action("删除记录", f"表{bid} {rid}")
     return jsonify({"ok": True, "msg": "已删除"})
