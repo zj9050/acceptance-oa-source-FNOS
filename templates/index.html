@@ -1726,6 +1726,17 @@ let CUR_BOARD_ID = null; // 当前选中的数据表 id
 let CUR_PERM = "read";   // 当前表权限 none/read/edit
 const isAdmin = () => ME.role === "admin";
 const canEditNow = () => isAdmin() || CUR_PERM === "edit";
+// 右上角角色标签：按当前数据表的实际权限渲染（超级管理员恒可编辑；其余按本表 edit/read 显示编辑员/普通用户）
+function renderRoleTag(){
+  const tag = $("roleTag");
+  let key;
+  if(isAdmin()) key = "admin";
+  else if(CUR_PERM === "edit") key = "editor";
+  else key = "viewer";
+  const map = {admin:["超级管理员","admin"], editor:["编辑员","editor"], viewer:["普通用户","viewer"]};
+  tag.textContent = map[key][0];
+  tag.className = "role-tag " + map[key][1];
+}
 let sortState = {col:"", dir:""};
 let defaultSort = {col:"", dir:""};
 let _loadSeq = 0;
@@ -1965,12 +1976,13 @@ async function persistBoardOrder(){
 }
 async function refreshBoards(){
   const r=await fetch("/api/boards"); const d=await r.json();
-  if(d.ok){ syncBoards(d.boards||[]); renderTabs(); }
+  if(d.ok){ syncBoards(d.boards||[]); renderRoleTag(); renderTabs(); }
 }
 async function switchBoard(id){
   if(id===CUR_BOARD_ID) return;
   const b=BOARD_LIST.find(x=>x.id===id); if(!b) return;
   CUR_BOARD_ID=id; CUR_PERM=b.perm||"read";
+  renderRoleTag();
   resetBoardState(); renderTabs();
   await loadRecords();
   reportActiveBoard();
@@ -2086,10 +2098,7 @@ function enterApp(){
   $("loginView").style.display="none";
   $("appView").style.display="flex";
   $("userName").textContent = ME.display+"（"+ME.username+"）";
-  const tag = $("roleTag");
-  const map = {admin:["超级管理员","admin"], editor:["编辑员","editor"], viewer:["普通用户","viewer"]};
-  tag.textContent = map[ME.role][0];
-  tag.className = "role-tag "+map[ME.role][1];
+  renderRoleTag();
   if(!isAdmin()){ $("btnCols").style.display="none"; $("btnAudit").style.display="none"; $("btnSaveGap").style.display="none"; }
   applySidebar();
   renderTabs();
@@ -2157,7 +2166,7 @@ async function loadRecords(){
       if(d.perm) CUR_PERM = d.perm;
       const b=BOARD_LIST.find(x=>x.id===CUR_BOARD_ID);
       if(b){ b.name=(d.board&&d.board.name)||b.name; b.perm=CUR_PERM; }
-      renderTabs(); applyPermVisibility();
+      renderTabs(); renderRoleTag(); applyPermVisibility();
     }
     // 清理已被删除列的隐藏记录
     const exist = new Set(COLS.map(c=>String(c.id)));
