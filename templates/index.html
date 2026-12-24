@@ -1729,6 +1729,7 @@ let COL_MAP = {};
 let hiddenCols = new Set();  // 已隐藏列 id（按账号存本地）
 let ctxMenu = null;
 const F = {};
+let popComposing = false;  // 列筛选关键字框中文输入法组词期间标记，组词过程中不重建弹层，避免候选词被打断
 const POP_LIMIT = 300;   // 筛选弹层最多渲染的选项条数，避免上千复选框拖慢打开速度
 
 // 服务端分页 / 统计 / 服务端选项
@@ -3500,7 +3501,7 @@ function renderPop(cid, btn){
   </select>`;
   const searchHtml = (isDate || isNumber || isFile) ? "" :
     `<div class="pop-search"><div class="pop-search-row">
-      <input placeholder="关键字（空格分隔 / 拼音）" value="${esc(f.kw)}" oninput="F['${cid}'].kw=this.value;rerenderPop('${cid}');applyFilter()" onkeydown="if(event.key==='Enter') confirmPop()">
+      <input placeholder="关键字（空格分隔 / 拼音）" value="${esc(f.kw)}" oncompositionstart="popComposing=true" oncompositionend="popComposing=false;rerenderPop('${cid}');applyFilter()" oninput="F['${cid}'].kw=this.value;if(!popComposing){rerenderPop('${cid}');applyFilter()}" onkeydown="if(event.key==='Enter') confirmPop()">
       ${isSelect ? "" : relSel}
     </div></div>`;
 
