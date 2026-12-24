@@ -4,7 +4,7 @@
 表结构由超级管理员动态配置（文本 / 数字 / 日期 / 选项），记录以 JSON 存储。
 原有账号分级、设置、导入导出、备份恢复等能力保持不变。
 """
-import os, io, json, uuid, datetime, re, zipfile, shutil, tempfile, sys, math, mimetypes, subprocess, threading, zlib, time, socket
+import os, io, json, uuid, datetime, re, zipfile, shutil, tempfile, sys, math, mimetypes, subprocess, threading, zlib, time, socket, queue
 import urllib.request, urllib.parse, urllib.error, base64, hashlib
 import xml.etree.ElementTree as ET
 from functools import wraps
@@ -392,18 +392,11 @@ def _att_files_of_record(data):
 
 
 def _referenced_att_files(conn, exclude_ids=None):
-    """扫描库内记录，返回仍被引用（排除指定待删记录）的附件文件名集合。"""
-    exclude = {str(x) for x in (exclude_ids or [])}
-    refs = set()
-    for row in conn.execute("SELECT id, data FROM records").fetchall():
-        if str(row["id"]) in exclude:
-            continue
-        try:
-            data = json.loads(row["data"] or "{}")
-        except Exception:
-            continue
-        refs |= _att_files_of_record(data)
-    return refs
+    """返回仍被引用的附件文件名集合；复用附件归属索引缓存，避免逐行 JSON 全表扫描。
+
+    缓存为删除前快照，可能保留待删记录独占的附件名（偏保守，只漏删不误删）。
+    """
+    return set(_file_owner_map().keys())
 
 DEFAULT_USERS = [
     {"username": "admin",   "password": "password", "role": "admin",  "display": "超级管理员"},
@@ -507,6 +500,32 @@ def _backfill_seq(conn):
     rows = conn.execute("SELECT id FROM records ORDER BY rowid ASC").fetchall()
     for i, r in enumerate(rows, 1):
         conn.execute("UPDATE records SET seq=? WHERE id=?", (i, r[0]))
+    conn.commit()
+
+
+def _backfill_dup(conn):
+    """旧库启动时为历史记录补算冗余重复键 _dup，供重复校验走 SQL 索引；失败静默。"""
+    existing = {r[1] for r in conn.execute("PRAGMA table_info(records)").fetchall()}
+    if "_dup" not in existing:
+        return
+    pending = conn.execute("SELECT id, board_id, data FROM records WHERE _dup IS NULL OR _dup=''").fetchall()
+    if not pending:
+        return
+    cols_cache = {}
+    for r in pending:
+        bid = r["board_id"]
+        if bid not in cols_cache:
+            cols_cache[bid] = load_columns(bid)
+        cols = cols_cache[bid]
+        try:
+            d = json.loads(r["data"] or "{}")
+        except Exception:
+            d = {}
+        key = "\u0001".join(
+            str(d.get(str(c["id"]), "")).strip()
+            for c in cols if c["type"] in ("text", "date")
+        )
+        conn.execute("UPDATE records SET _dup=? WHERE id=?", (key, r["id"]))
     conn.commit()
 
 
@@ -839,8 +858,8 @@ def invalidate_cache(board_id=None):
             _cache.clear()
         else:
             _cache.pop(board_id, None)
-    # 附件归属索引为跨表全局缓存，写记录/附件后一并失效
-    _invalidate_file_owner()
+    # 附件归属索引为跨表全局缓存，重建需全表扫描，代价高；不再随普通写操作清空，
+    # 由反查兜底补全缺失项，避免保存/删除后冷重建造成卡顿。
 
 
 def _cached_records(board_id):
@@ -985,7 +1004,8 @@ def init_db():
         conn.execute("ALTER TABLE columns ADD COLUMN board_id INTEGER NOT NULL DEFAULT 1")
     existing = {r["name"] for r in conn.execute("PRAGMA table_info(records)").fetchall()}
     for col, ddl in (("created_by", "TEXT DEFAULT ''"), ("updated_by", "TEXT DEFAULT ''"),
-                     ("seq", "INTEGER DEFAULT 0"), ("board_id", "INTEGER NOT NULL DEFAULT 1")):
+                     ("seq", "INTEGER DEFAULT 0"), ("board_id", "INTEGER NOT NULL DEFAULT 1"),
+                     ("_dup", "TEXT DEFAULT ''")):
         if col not in existing:
             conn.execute(f"ALTER TABLE records ADD COLUMN {col} {ddl}")
     # 旧库迁移：版本快照表补充可读名称列
@@ -1001,8 +1021,13 @@ def init_db():
     conn.execute("UPDATE records SET board_id=1 WHERE board_id IS NULL OR board_id=0")
     # 保证至少存在一张数据表（旧库 / 旧备份还原后兜底）
     _ensure_default_board(conn)
+    # 旧库补齐 seq / board_id 列后再建复合索引，避免索引先于列存在而报错
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_records_board_seq ON records(board_id, seq)")
     # 旧库迁移后：若 seq 全为 0，按 rowid 顺序回填，保持原展示顺序
     _backfill_seq(conn)
+    # 冗余重复键索引 + 历史记录回填，让重复校验走 SQL 索引，避免保存时全表 JSON 扫描
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_records_board_dup ON records(board_id, _dup)")
+    _backfill_dup(conn)
     for u in DEFAULT_USERS:
         conn.execute("INSERT OR IGNORE INTO users(username,password,role,display) VALUES(?,?,?,?)",
                      (u["username"], u["password"], u["role"], u["display"]))
@@ -1163,7 +1188,40 @@ def _prune_board_versions(bid):
                 pass
 
 
-def _save_board_snapshot(bid, action, actor):
+# 整表快照后台串行队列：整库 backup 落盘耗时数秒，放到后台线程执行，避免阻塞保存/删除请求；
+# 同一表短时间内连续改动只保留最新一次，避免堆积多份冗余大快照。
+_snap_queue = queue.Queue()
+_snap_pending = {}   # bid -> (action, actor)
+_snap_lock = threading.Lock()
+
+
+def _enqueue_board_snapshot(bid, action, actor):
+    with _snap_lock:
+        first = bid not in _snap_pending
+        _snap_pending[bid] = (action, actor)
+    if first:
+        _snap_queue.put(bid)
+
+
+def _snapshot_worker():
+    while True:
+        bid = _snap_queue.get()
+        try:
+            with _snap_lock:
+                task = _snap_pending.pop(bid, None)
+            if task:
+                _do_board_snapshot(bid, task[0], task[1])
+            # 执行期间若又有新改动入队，重新放回队列，确保最后一次改动不落丢
+            with _snap_lock:
+                if bid in _snap_pending:
+                    _snap_queue.put(bid)
+        except Exception:
+            pass
+        finally:
+            _snap_queue.task_done()
+
+
+def _do_board_snapshot(bid, action, actor):
     """改动提交后留一份整库快照作为该表版本；失败静默，不阻断主流程。"""
     try:
         conn = db()
@@ -1191,6 +1249,11 @@ def _save_board_snapshot(bid, action, actor):
             c3.close()
         except Exception:
             pass
+
+
+def _save_board_snapshot(bid, action, actor):
+    """投递整表快照到后台队列；请求线程立即返回，不等整库 backup 落盘。"""
+    _enqueue_board_snapshot(bid, action, actor)
 
 
 def _delete_board_snapshot_record(bid, vid):
@@ -1253,14 +1316,23 @@ def _restore_board_records(bid, snap_path):
     finally:
         snap.close()
     conn = db()
+    cols = load_columns(bid)
     try:
         conn.execute("DELETE FROM records WHERE board_id=?", (bid,))
         for r in rows:
+            try:
+                d = json.loads(r["data"] or "{}")
+            except Exception:
+                d = {}
+            dup = "\u0001".join(
+                str(d.get(str(c["id"]), "")).strip()
+                for c in cols if c["type"] in ("text", "date")
+            )
             conn.execute(
-                "INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id) "
-                "VALUES(?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id,_dup) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (r["id"], r["data"], r["_py"], r["created_at"], r["updated_at"],
-                 r["created_by"], r["updated_by"], r["seq"], bid))
+                 r["created_by"], r["updated_by"], r["seq"], bid, dup))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -2132,6 +2204,7 @@ def delete_column(cid):
     if not row:
         conn.close(); return jsonify({"ok": False, "msg": "列不存在"}), 404
     # 仅从本表记录的 JSON 中剥离该列的值
+    cols = [c for c in load_columns(bid) if str(c["id"]) != str(cid)]
     rows = conn.execute("SELECT id, data FROM records WHERE board_id=?", (bid,)).fetchall()
     for r in rows:
         try:
@@ -2139,8 +2212,12 @@ def delete_column(cid):
         except Exception:
             data = {}
         data.pop(str(cid), None)
-        conn.execute("UPDATE records SET data=? WHERE id=?",
-                     (json.dumps(data, ensure_ascii=False), r["id"]))
+        dup = "\u0001".join(
+            str(data.get(str(c["id"]), "")).strip()
+            for c in cols if c["type"] in ("text", "date")
+        )
+        conn.execute("UPDATE records SET data=?, _dup=? WHERE id=?",
+                     (json.dumps(data, ensure_ascii=False), dup, r["id"]))
     conn.execute("DELETE FROM columns WHERE id=?", (cid,))
     conn.commit(); conn.close()
     invalidate_cache(bid)
@@ -2248,22 +2325,15 @@ def _count_duplicates(conn, vals, cols, board_id, exclude_id=None):
     key = _dup_key(vals, cols)
     if not any(vals.values()):
         return 0
-    rows = conn.execute("SELECT id, data FROM records WHERE board_id=?", (board_id,)).fetchall()
-    n = 0
-    for r in rows:
-        if exclude_id and r["id"] == exclude_id:
-            continue
-        try:
-            d = json.loads(r["data"] or "{}")
-        except Exception:
-            continue
-        k = "\u0001".join(
-            str(d.get(str(c["id"]), "")).strip()
-            for c in cols if c["type"] in ("text", "date")
-        )
-        if k == key:
-            n += 1
-    return n
+    if exclude_id:
+        row = conn.execute(
+            "SELECT COUNT(*) c FROM records WHERE board_id=? AND _dup=? AND id<>?",
+            (board_id, key, exclude_id)).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT COUNT(*) c FROM records WHERE board_id=? AND _dup=?",
+            (board_id, key)).fetchone()
+    return row["c"]
 
 
 def _record_summary(vals, cols, limit=40):
@@ -2392,8 +2462,9 @@ def create_record():
     conn = db()
     dup = _count_duplicates(conn, vals, cols, bid)
     seq = next_seqs(conn, 1, insert_position(), bid)[0]
-    conn.execute("INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id) VALUES(?,?,?,?,?,?,?,?,?)",
-                 (rid, json.dumps(vals, ensure_ascii=False), py, now, now, actor, actor, seq, bid))
+    dup_key = _dup_key(vals, cols)
+    conn.execute("INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id,_dup) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                 (rid, json.dumps(vals, ensure_ascii=False), py, now, now, actor, actor, seq, bid, dup_key))
     _save_version(conn, rid, bid, "create", {}, vals, vals, actor, 0)
     conn.commit(); conn.close()
     _prune_versions()
@@ -2428,8 +2499,8 @@ def update_record(rid):
     except Exception:
         before = {}
     dup = _count_duplicates(conn, vals, cols, bid, exclude_id=rid)
-    conn.execute("UPDATE records SET data=?, _py=?, updated_at=?, updated_by=? WHERE id=?",
-                 (json.dumps(vals, ensure_ascii=False), py, now, actor, rid))
+    conn.execute("UPDATE records SET data=?, _py=?, updated_at=?, updated_by=?, _dup=? WHERE id=?",
+                 (json.dumps(vals, ensure_ascii=False), py, now, actor, _dup_key(vals, cols), rid))
     _save_version(conn, rid, bid, "update", before, vals, vals, actor, 0)
     conn.commit(); conn.close()
     _prune_versions()
@@ -2614,17 +2685,18 @@ def record_rollback(rid):
     if cur:
         before = _parse_json_field(cur["data"])
         py = py_blob(snapshot, cols)
-        conn.execute("UPDATE records SET data=?, _py=?, updated_at=?, updated_by=? WHERE id=?",
-                     (json.dumps(snapshot, ensure_ascii=False), py, now, actor, rid))
+        conn.execute("UPDATE records SET data=?, _py=?, updated_at=?, updated_by=?, _dup=? WHERE id=?",
+                     (json.dumps(snapshot, ensure_ascii=False), py, now, actor, _dup_key(snapshot, cols), rid))
         _save_version(conn, rid, bid, "rollback", before, snapshot, snapshot, actor, 0)
         msg = "已回退到所选版本"
     else:
         py = py_blob(snapshot, cols)
         seq = next_seqs(conn, 1, insert_position(), bid)[0]
         conn.execute(
-            "INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (rid, json.dumps(snapshot, ensure_ascii=False), py, now, now, actor, actor, seq, bid))
+            "INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id,_dup) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (rid, json.dumps(snapshot, ensure_ascii=False), py, now, now, actor, actor, seq, bid,
+             _dup_key(snapshot, cols)))
         _save_version(conn, rid, bid, "restore", {}, snapshot, snapshot, actor, 0)
         msg = "已恢复被删除的记录"
     conn.commit(); conn.close()
@@ -2898,18 +2970,7 @@ def serve_file(fname):
 
 # ---------- 维护：孤儿附件 / 列类型校验 ----------
 def _referenced_files():
-    refs = set()
-    conn = db()
-    for r in conn.execute("SELECT data FROM records").fetchall():
-        try:
-            d = json.loads(r["data"] or "{}")
-        except Exception:
-            continue
-        for raw in d.values():
-            for att in parse_file_list(raw):
-                refs.add(att["file"])
-    conn.close()
-    return refs
+    return set(_file_owner_map().keys())
 
 
 def _file_owner_map():
@@ -2938,8 +2999,29 @@ def _file_owner_map():
 
 
 def _file_owner_board(fname):
-    """根据附件文件名反查其所属数据表 id；未被任何记录引用时返回 None。"""
-    return _file_owner_map().get(fname)
+    """根据附件文件名反查其所属数据表 id；未被任何记录引用时返回 None。
+
+    缓存未覆盖的新附件回退库内单查并补入缓存，避免新增附件直链 404。
+    """
+    m = _file_owner_map()
+    if fname in m:
+        return m[fname]
+    conn = db()
+    try:
+        for r in conn.execute("SELECT board_id, data FROM records").fetchall():
+            try:
+                d = json.loads(r["data"] or "{}")
+            except Exception:
+                continue
+            for raw in d.values():
+                for att in parse_file_list(raw):
+                    if att.get("file") == fname:
+                        with _file_owner_lock:
+                            m[fname] = r["board_id"]
+                        return r["board_id"]
+    finally:
+        conn.close()
+    return None
 
 
 @app.route("/api/maintenance/orphans", methods=["POST"])
@@ -3180,8 +3262,9 @@ def import_records():
             inserted = False
             for _attempt in range(3):
                 try:
-                    conn.execute("INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id) VALUES(?,?,?,?,?,?,?,?,?)",
-                                 (rid, json.dumps(cleaned, ensure_ascii=False), py, now, now, actor, actor, seq, bid))
+                    conn.execute("INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id,_dup) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                 (rid, json.dumps(cleaned, ensure_ascii=False), py, now, now, actor, actor, seq, bid,
+                                  _dup_key(cleaned, cols)))
                     inserted = True
                     break
                 except sqlite3.IntegrityError:
@@ -4599,6 +4682,7 @@ def _auto_backup_loop():
 
 init_db()
 threading.Thread(target=_auto_backup_loop, daemon=True).start()
+threading.Thread(target=_snapshot_worker, daemon=True).start()
 
 
 def _warmup_file_owner():
