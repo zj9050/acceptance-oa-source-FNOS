@@ -3177,6 +3177,16 @@ function cellValue(rec, col){
   if(col.type==="file") return attList(rec, col.id).map(a=>a.name).join("；");
   return rec.v[col.id]??"";
 }
+// TSV 单元格：归一换行、制表符转空格；含引号或换行时按 CSV 规则用双引号包裹，避免换行被误判为新行
+function tsvCell(x){
+  let s = String(x??"").replace(/\r\n?/g,"\n").replace(/\t/g," ");
+  if(/["\n]/.test(s)) s = '"'+s.replace(/"/g,'""')+'"';
+  return s;
+}
+// HTML 单元格：先转义，再把换行转为 <br>，制表符转空格，富文本粘贴到 Word/WPS 时保留单元格内多行
+function htmlCell(x){
+  return esc(x).replace(/\t/g," ").replace(/\r?\n/g,"<br>");
+}
 function matrixFromRecords(recs, colKeys){
   const cols = COLS.filter(c=>colKeys.includes(String(c.id)) && !isHidden(c.id));
   return recs.map(rec=>cols.map(c=>cellValue(rec,c)));
@@ -3197,12 +3207,12 @@ async function copySelection(){
     matrix = selectionMatrix(false);
   }
   if(!matrix || !matrix.length){ toast("所选区域没有可复制内容","warn"); return; }
-  const tsv = matrix.map(r=>r.map(x=>String(x??"").replace(/\t/g," ").replace(/\r?\n/g," ")).join("\t")).join("\n");
+  const tsv = matrix.map(r=>r.map(tsvCell).join("\t")).join("\n");
   const cellStyle = "border:1px solid #999;padding:6px;vertical-align:middle;white-space:pre-wrap";
   const html = `<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;border-color:#999;width:100%">` +
     matrix.map((r,ri)=>"<tr>"+r.map(x=>{
       const tag = ri===0 ? "th" : "td";
-      return `<${tag} style="${cellStyle}">${esc(x)}</${tag}>`;
+      return `<${tag} style="${cellStyle}">${htmlCell(x)}</${tag}>`;
     }).join("")+"</tr>").join("") + "</table>";
   const withTimeout = (p, ms)=>Promise.race([p, new Promise((_,rej)=>setTimeout(()=>rej(new Error("clipboard timeout")),ms))]);
   let ok = false;
