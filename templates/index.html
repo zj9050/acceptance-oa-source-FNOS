@@ -4275,6 +4275,15 @@ async function saveRecord(){
   }catch(e){ toast("保存失败："+e,"err"); }
 }
 
+// 删除成功后本地即时剔除：不等后台全量刷新，避免慢重建期间已删行仍留在视图
+function removeLocalRecords(ids){
+  const gone = new Set(ids.map(String));
+  ALL = ALL.filter(r=>!gone.has(String(r.id)));
+  viewRows = viewRows.filter(r=>!gone.has(String(r.id)));
+  gone.forEach(id=>selectedIds.delete(id));
+  persistChecked();
+  TOTAL = Math.max(0, TOTAL - gone.size);
+}
 function toggleRowCheck(id, el){
   // 行勾选只维护 selectedIds；不写入手动框选集合 extra，两套选区互不干扰
   if(el.checked) selectedIds.add(id); else selectedIds.delete(id);
@@ -4389,7 +4398,7 @@ async function delRec(id){
   const r = await fetch("/api/records/"+id+"?board_id="+encodeURIComponent(CUR_BOARD_ID),{method:"DELETE"});
   const d = await r.json();
   toast(d.msg, d.ok?"ok":"err");
-  if(d.ok){ selectedIds.delete(id); persistChecked(); loadRecords(); }
+  if(d.ok){ removeLocalRecords([id]); applyFilter(); loadRecords(); }
 }
 async function bulkDelete(){
   if(!selectedIds.size){
@@ -4401,18 +4410,25 @@ async function bulkDelete(){
         body:JSON.stringify({scope:"filtered", ...exportContext()})});
       const d = await r.json();
       toast(d.msg, d.ok?"ok":"err");
-      if(d.ok){ selectedIds.clear(); persistChecked(); loadRecords(); }
+      if(d.ok){ ALL=[]; viewRows=[]; selectedIds.clear(); persistChecked(); applyFilter(); loadRecords(); }
     }catch(e){ toast("批量删除失败："+e,"err"); }
     return;
   }
   const ok = await uiConfirm("批量删除", `确定删除勾选的 ${selectedIds.size} 条记录？此操作不可恢复。`, true);
   if(!ok) return;
+  const ids = [...selectedIds];
   try{
     const r = await fetch("/api/records/bulk-delete",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({ids:[...selectedIds], board_id:CUR_BOARD_ID})});
+      body:JSON.stringify({ids, board_id:CUR_BOARD_ID})});
     const d = await r.json();
     toast(d.msg, d.ok?"ok":"err");
-    if(d.ok){ selectedIds.clear(); persistChecked(); loadRecords(); }
+    if(d.ok){
+      removeLocalRecords(ids);
+      applyFilter();
+      loadRecords();
+      if(typeof d.removed==="number" && d.removed < ids.length)
+        toast(`仅删除 ${d.removed} 条，${ids.length-d.removed} 条可能已不存在`, "warn");
+    }
   }catch(e){ toast("批量删除失败："+e,"err"); }
 }
 

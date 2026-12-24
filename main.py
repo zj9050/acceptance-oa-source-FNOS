@@ -2536,6 +2536,9 @@ def bulk_delete_records():
     found = conn.execute(
         f"SELECT id, data FROM records WHERE board_id=? AND id IN ({','.join('?'*len(ids))})",
         [bid] + ids).fetchall()
+    if not found:
+        conn.close()
+        return jsonify({"ok": False, "msg": "记录不存在或已被删除"}), 404
     removed = 0
     pending_atts = {}
     for row in found:
