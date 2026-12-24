@@ -3501,9 +3501,15 @@ function renderPop(cid, btn){
   </select>`;
   const searchHtml = (isDate || isNumber || isFile) ? "" :
     `<div class="pop-search"><div class="pop-search-row">
-      <input placeholder="关键字（空格分隔 / 拼音）" value="${esc(f.kw)}" oncompositionstart="popComposing=true" oncompositionend="popComposing=false;rerenderPop('${cid}');applyFilter()" oninput="F['${cid}'].kw=this.value;if(!popComposing){rerenderPop('${cid}');applyFilter()}" onkeydown="if(event.key==='Enter') confirmPop()">
+      <input placeholder="关键字（空格分隔 / 拼音）" value="${esc(f.kw)}" oncompositionstart="popComposing=true" oncompositionend="popComposing=false;rerenderPop('${cid}');applyFilter()" oninput="F['${cid}'].kw=this.value;if(!popComposing && !event.isComposing){rerenderPop('${cid}');applyFilter()}" onkeydown="if(event.key==='Enter') confirmPop()">
       ${isSelect ? "" : relSel}
     </div></div>`;
+
+  const bodyHtml = `
+    ${rangeHtml}
+    ${tools?`<div class="pop-tools">${tools}</div>`:""}
+    ${items?`<div class="pop-list">${items}</div>`:""}
+    ${isFile?`<div class="pop-item"><span class="empty">附件类型不支持筛选，点击单元格可预览 / 下载</span></div>`:""}`;
 
   const existing = document.getElementById("filterPop");
   let pop, fresh = !existing;
@@ -3519,32 +3525,22 @@ function renderPop(cid, btn){
     }
     document.body.appendChild(pop);
     $("popMask").classList.add("show");
-  }else{
-    pop = existing;
-  }
-  pop.innerHTML = `
-    ${searchHtml}
-    ${rangeHtml}
-    ${tools?`<div class="pop-tools">${tools}</div>`:""}
-    ${items?`<div class="pop-list">${items}</div>`:""}
-    ${isFile?`<div class="pop-item"><span class="empty">附件类型不支持筛选，点击单元格可预览 / 下载</span></div>`:""}
-    <div class="pop-foot">
+    pop.innerHTML = `${searchHtml}<div class="pop-body">${bodyHtml}</div><div class="pop-foot">
       <button class="btn sm ghost" onclick="closePop()">取消</button>
       <button class="btn sm" onclick="confirmPop()">确定</button>
     </div>`;
+  }else{
+    pop = existing;
+    const body = pop.querySelector(".pop-body");
+    if(body) body.innerHTML = bodyHtml;
+  }
 }
 
 function rerenderPop(cid){
+  if(popComposing) return;
   const prev = document.getElementById("filterPop");
   if(!prev){ renderPop(cid, document.querySelector(`[data-key="${cid}"] button[onclick*="togglePop"]`)); return; }
-  const prevEl = document.activeElement && prev.contains(document.activeElement) ? document.activeElement : null;
-  const isSearch = prevEl && prevEl.tagName==="INPUT" && prevEl.type!=="checkbox";
-  const caret = isSearch ? prevEl.selectionStart : null;
   renderPop(cid, null);
-  if(isSearch){
-    const ni = document.querySelector("#filterPop .pop-search input");
-    if(ni){ ni.focus(); const p = caret!=null ? caret : ni.value.length; ni.setSelectionRange(p,p); }
-  }
 }
 
 function curSet(cid){
