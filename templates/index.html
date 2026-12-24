@@ -1699,6 +1699,14 @@ function fileExt(att){ return String(att?.file||"").split(".").pop().toLowerCase
 function isImgAtt(att){ if(!att) return false; if(/^image\//.test(att.mime||"")) return true; return IMG_EXTS.has(fileExt(att)); }
 function isPdfAtt(att){ if(!att) return false; return att.mime==="application/pdf" || fileExt(att)==="pdf"; }
 function fileUrl(att){ return "/api/files/"+encodeURIComponent(att.file); }
+function thumbErr(el){
+  if(!el || el.dataset.fallback) return;
+  el.dataset.fallback = "1";
+  const tile = document.createElement("div");
+  tile.className = "att-tile";
+  tile.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>文件';
+  if(el.parentNode) el.parentNode.replaceChild(tile, el);
+}
 function attList(rec, cid){
   const a = rec && rec.att && rec.att[cid];
   if(!a) return [];
@@ -2817,7 +2825,7 @@ function visibleSlice(){
 
 function attThumb(att){
   if(isImgAtt(att)){
-    return `<img class="att-thumb" src="${fileUrl(att)}?thumb=1" alt="${esc(att.name)}" loading="lazy" decoding="async">`;
+    return `<img class="att-thumb" src="${fileUrl(att)}?thumb=1" alt="${esc(att.name)}" loading="lazy" decoding="async" onerror="thumbErr(this)">`;
   }
   if(isPdfAtt(att)){
     return `<div class="att-tile"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>PDF</div>`;
@@ -4050,7 +4058,7 @@ function openPreviewAtt(att){
   const url = fileUrl(att);
   let body;
   if(isImgAtt(att)){
-    body = `<img class="pv-img" src="${url}" alt="${esc(att.name)}" draggable="false">`;
+    body = `<img class="pv-img" src="${url}?mid=1" alt="${esc(att.name)}" draggable="false">`;
   }else if(isPdfAtt(att)){
     body = `<iframe class="pv-frame" src="${url}" title="${esc(att.name)}"></iframe>`;
   }else{

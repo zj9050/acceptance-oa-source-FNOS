@@ -132,7 +132,10 @@ BOARD_SNAP_DIR = os.path.join(DATA_DIR, "board-snapshots")
 os.makedirs(BOARD_SNAP_DIR, exist_ok=True)
 # 每张数据表最多保留的整表版本份数，超出后最旧的自动清理，避免高频编辑撑爆磁盘
 BOARD_VERSIONS_MAX = 30
-THUMB_SIZE = 180
+THUMB_SIZE = 180          # 表格列表缩略图（最长边）
+MID_SIZE = 1280           # 预览大图（最长边），避免在线直接加载数 MB 原图
+THUMB_QUALITY = 82
+MID_QUALITY = 85
 IMAGE_EXTS = {"jpg", "jpeg", "png", "gif", "webp", "bmp"}
 ALLOWED_EXTS = IMAGE_EXTS | {"pdf"}
 MIME_MAP = {
@@ -2905,31 +2908,35 @@ def upload_file():
     return jsonify({"ok": True, "file": stored, "name": base, "size": len(raw), "mime": mime})
 
 
-def _thumb_cache_path(orig_path, fn):
-    """按原图文件名 + 大小 + 纳秒 mtime 生成缓存缩略图路径；原图变更后自动失效。"""
+def _thumb_cache_path(orig_path, fn, tag):
+    """按原图文件名 + 大小 + 纳秒 mtime + 档位 生成缓存路径；原图变更后自动失效。"""
     try:
         st = os.stat(orig_path)
         safe = re.sub(r'[^A-Za-z0-9._-]', '_', fn)
-        return os.path.join(THUMB_DIR, f"{safe}.{st.st_mtime_ns}_{st.st_size}.jpg")
+        return os.path.join(THUMB_DIR, f"{safe}.{tag}.{st.st_mtime_ns}_{st.st_size}.jpg")
     except OSError:
         return None
 
 
-def _serve_thumbnail(orig_path, fn):
-    """生成/返回缓存缩略图（最长边 THUMB_SIZE）。非图片或处理失败时返回 None，由调用方回退原图。"""
+def _serve_image_variant(orig_path, fn, size, quality, tag):
+    """生成/返回缓存压缩图（最长边 size）。非图片或处理失败时返回 None，由调用方回退原图。"""
     ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
     if ext not in IMAGE_EXTS:
         return None
-    tp = _thumb_cache_path(orig_path, fn)
+    tp = _thumb_cache_path(orig_path, fn, tag)
     if tp is None:
         return None
     try:
         if not os.path.isfile(tp):
             from PIL import Image
             with Image.open(orig_path) as im:
+                im.load()
+                # GIF 多帧只取首帧；统一转 RGB 以便导出 JPEG
+                if getattr(im, "is_animated", False):
+                    im.seek(0)
                 im = im.convert("RGB")
-                im.thumbnail((THUMB_SIZE, THUMB_SIZE), Image.LANCZOS)
-                im.save(tp, "JPEG", quality=82, optimize=True)
+                im.thumbnail((size, size), Image.LANCZOS)
+                im.save(tp, "JPEG", quality=quality, optimize=True)
         return send_file(tp, mimetype="image/jpeg")
     except Exception:
         try:
@@ -2938,6 +2945,14 @@ def _serve_thumbnail(orig_path, fn):
         except OSError:
             pass
         return None
+
+
+def _serve_thumbnail(orig_path, fn):
+    return _serve_image_variant(orig_path, fn, THUMB_SIZE, THUMB_QUALITY, "t")
+
+
+def _serve_mid(orig_path, fn):
+    return _serve_image_variant(orig_path, fn, MID_SIZE, MID_QUALITY, "m")
 
 
 @app.route("/api/files/<fname>")
@@ -2953,9 +2968,13 @@ def serve_file(fname):
         return jsonify({"ok": False, "msg": "文件不存在"}), 404
     if not board_can_read(owner):
         return jsonify({"ok": False, "msg": "无权查看该附件"}), 403
-    # 表格缩略图模式：返回后端生成的缓存缩略图；失败/非图片回退原图
+    # 表格缩略图模式：返回后端生成的缓存缩略图；预览中图模式：返回压缩大图；失败/非图片回退原图
     if request.args.get("thumb") == "1":
         resp = _serve_thumbnail(path, fn)
+        if resp is not None:
+            return resp
+    if request.args.get("mid") == "1":
+        resp = _serve_mid(path, fn)
         if resp is not None:
             return resp
     mime, _ = mimetypes.guess_type(fn)
