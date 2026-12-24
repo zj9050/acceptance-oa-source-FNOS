@@ -23,6 +23,13 @@ import pdf_report
 
 # ---------- 配置 ----------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# 固定东八区（北京时间）：不依赖容器系统时区，避免 UTC 环境下记录时间晚 8 小时
+_CN_TZ = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def now_cn():
+    """返回东八区当前时间（aware datetime），供全部时间落库/展示使用。"""
+    return datetime.datetime.now(_CN_TZ)
 # 固定挂载卷（容器内 /app/data）：即使活动数据目录被改到别处，指针配置也写在这里，保证重启后能找回
 ANCHOR_DIR = os.environ.get("DATA_DIR", os.path.join(BASE_DIR, "data"))
 STORAGE_CONF = os.path.join(ANCHOR_DIR, ".storage.conf")
@@ -518,7 +525,7 @@ def _ensure_default_board(conn):
     if cnt:
         return
     name = (APP_NAME or "验收报告")[:30]
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = now_cn().strftime("%Y-%m-%d %H:%M:%S")
     conn.execute("INSERT INTO boards(name,seq,created_at) VALUES(?,?,?)", (name, 1, now))
 
 
@@ -1050,7 +1057,7 @@ def log_action(action, target="", detail=""):
     conn = None
     try:
         who = current_user().get("username", "")
-        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = now_cn().strftime("%Y-%m-%d %H:%M:%S")
         conn = db()
         conn.execute("INSERT INTO audit_log(ts,actor,action,target,detail) VALUES(?,?,?,?,?)",
                      (now, who, action, str(target)[:120], str(detail)[:500]))
@@ -1077,7 +1084,7 @@ def _history_days():
 
 def _save_version(conn, record_id, board_id, action, before, after, snapshot, actor, deleted=0):
     """向当前事务写入一条版本快照；记录内容以 JSON 落库。"""
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = now_cn().strftime("%Y-%m-%d %H:%M:%S")
     conn.execute(
         "INSERT INTO record_versions(record_id,board_id,action,before,after,snapshot,actor,ts,deleted) "
         "VALUES(?,?,?,?,?,?,?,?,?)",
@@ -1095,7 +1102,7 @@ def _prune_versions():
         return
     conn = None
     try:
-        cutoff = (datetime.datetime.now() - datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        cutoff = (now_cn() - datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
         conn = db()
         conn.execute("DELETE FROM record_versions WHERE ts < ?", (cutoff,))
         conn.commit()
@@ -1133,7 +1140,7 @@ def _prune_board_versions(bid):
         conn = db()
         days = _history_days()
         if days > 0:
-            cutoff = (datetime.datetime.now() - datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+            cutoff = (now_cn() - datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
             old = conn.execute(
                 "SELECT id, file FROM board_versions WHERE board_id=? AND ts < ?", (bid, cutoff)).fetchall()
             for r in old:
@@ -1161,7 +1168,7 @@ def _save_board_snapshot(bid, action, actor):
     try:
         conn = db()
         rows = conn.execute("SELECT COUNT(*) c FROM records WHERE board_id=?", (bid,)).fetchone()["c"]
-        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = now_cn().strftime("%Y-%m-%d %H:%M:%S")
         cur = conn.execute(
             "INSERT INTO board_versions(board_id,file,rows,action,actor,ts,deleted) VALUES(?,?,?,?,?,?,0)",
             (bid, "", rows, action, actor, now))
@@ -1426,7 +1433,7 @@ def create_board():
         if dup:
             return jsonify({"ok": False, "msg": "已存在同名数据表"}), 400
         max_seq = conn.execute("SELECT COALESCE(MAX(seq),0) m FROM boards").fetchone()["m"]
-        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = now_cn().strftime("%Y-%m-%d %H:%M:%S")
         cur = conn.execute("INSERT INTO boards(name,seq,created_at) VALUES(?,?,?)",
                            (name, max_seq + 1, now))
         conn.commit()
@@ -2048,7 +2055,7 @@ def create_column():
         conn.close(); return jsonify({"ok": False, "msg": "该数据表已存在同名列"}), 400
     max_order = conn.execute("SELECT COALESCE(MAX(sort_order),0) m FROM columns WHERE board_id=?",
                               (bid,)).fetchone()["m"]
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = now_cn().strftime("%Y-%m-%d %H:%M:%S")
     cur = conn.execute("INSERT INTO columns(name,type,options,sort_order,created_at,board_id) VALUES(?,?,?,?,?,?)",
                        (name, ctype, json.dumps(opts, ensure_ascii=False), max_order + 1, now, bid))
     conn.commit(); conn.close()
@@ -2379,7 +2386,7 @@ def create_record():
         vals, py = validate_payload(data, cols)
     except ValueError as e:
         return jsonify({"ok": False, "msg": str(e)}), 400
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = now_cn().strftime("%Y-%m-%d %H:%M:%S")
     actor = current_user().get("username", "")
     rid = new_rid()
     conn = db()
@@ -2414,7 +2421,7 @@ def update_record(rid):
         vals, py = validate_payload(data, cols)
     except ValueError as e:
         conn.close(); return jsonify({"ok": False, "msg": str(e)}), 400
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = now_cn().strftime("%Y-%m-%d %H:%M:%S")
     actor = current_user().get("username", "")
     try:
         before = json.loads(row["data"] or "{}")
@@ -2603,7 +2610,7 @@ def record_rollback(rid):
     cur = conn.execute("SELECT * FROM records WHERE id=? AND board_id=?", (rid, bid)).fetchone()
     cols = load_columns(bid)
     actor = current_user().get("username", "")
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = now_cn().strftime("%Y-%m-%d %H:%M:%S")
     if cur:
         before = _parse_json_field(cur["data"])
         py = py_blob(snapshot, cols)
@@ -2998,7 +3005,7 @@ def _snapshot_db(tag):
     try:
         snap_dir = os.path.join(DATA_DIR, "snapshots")
         os.makedirs(snap_dir, exist_ok=True)
-        ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        ts = now_cn().strftime("%Y%m%d-%H%M%S")
         dst = os.path.join(snap_dir, f"{tag}-{ts}.db")
         if os.path.isfile(DB_PATH):
             _db_snapshot_to_file(dst)
@@ -3074,7 +3081,7 @@ def import_records():
                     continue
                 v = raw[i] if i < len(raw) else ""
                 name_to_values[name].append("" if v is None else str(v).strip())
-        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = now_cn().strftime("%Y-%m-%d %H:%M:%S")
         conn = db()
         order = 1
         for name in header:
@@ -3128,7 +3135,7 @@ def import_records():
 
     conn = db()
     try:
-        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = now_cn().strftime("%Y-%m-%d %H:%M:%S")
         actor = current_user().get("username", "")
         if mode == "replace":
             _snapshot_db("pre-import")
@@ -3233,7 +3240,7 @@ def download_bad_rows():
             d = {}
         ws.append([str(d.get(str(c["id"]), "")) for c in cols] + [r["reason"]])
     buf = io.BytesIO(); wb.save(buf); buf.seek(0)
-    fname = "导入错误行-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + ".xlsx"
+    fname = "导入错误行-" + now_cn().strftime("%Y%m%d-%H%M%S") + ".xlsx"
     return send_file(buf, as_attachment=True, download_name=fname,
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
@@ -4048,7 +4055,7 @@ def backup_zip():
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         manifest = {
             "app": "generic-oa", "version": 2,
-            "exported_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "exported_at": now_cn().strftime("%Y-%m-%d %H:%M:%S"),
             "records": rec_n, "users": user_n, "columns": col_n,
         }
         z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
@@ -4067,7 +4074,7 @@ def backup_zip():
                     z.write(p, "uploads/" + fn)
     buf.seek(0)
     log_action("手动备份", f"{rec_n} 条记录")
-    fname = "统计表备份-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + ".zip"
+    fname = "统计表备份-" + now_cn().strftime("%Y%m%d-%H%M%S") + ".zip"
     return send_file(buf, as_attachment=True, download_name=fname,
                      mimetype="application/zip")
 
@@ -4112,7 +4119,7 @@ def restore_backup():
         finally:
             test.close()
 
-        ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        ts = now_cn().strftime("%Y%m%d-%H%M%S")
         safety = os.path.join(DATA_DIR, f".restore-backup-{ts}")
         os.makedirs(safety, exist_ok=True)
         if os.path.isfile(DB_PATH):
@@ -4326,7 +4333,7 @@ def build_backup_package(mode):
         changed = {fn: f for fn, f in fps.items() if prev.get(fn) != f}
     else:
         changed = fps
-    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    ts = now_cn().strftime("%Y%m%d-%H%M%S")
     kind = "full" if mode == "full" else "incr"
     tmp = tempfile.mkdtemp(prefix="oa_backup_")
     zp = os.path.join(tmp, f"{kind}-{ts}.zip")
@@ -4349,7 +4356,7 @@ def build_backup_package(mode):
             z.write(os.path.join(UPLOAD_DIR, fn), "uploads/" + fn)
         manifest = {
             "app": "generic-oa", "version": 3, "kind": kind,
-            "exported_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "exported_at": now_cn().strftime("%Y-%m-%d %H:%M:%S"),
             "records": rec_n, "users": user_n, "columns": col_n,
             "files": sorted(changed.keys()),
         }
@@ -4547,7 +4554,7 @@ def run_cloud_backup(force=False):
     provider = cfg.get("provider", "webdav")
     if provider != "webdav":
         msg = f"{_CLOUD_PROVIDERS.get(provider, provider)}暂未接入，需提供开放平台凭证"
-        _record_backup("cloud", {"ts": datetime.datetime.now().strftime("%Y%m%d-%H%M%S"),
+        _record_backup("cloud", {"ts": now_cn().strftime("%Y%m%d-%H%M%S"),
                                  "kind": "full", "records": 0, "attachments": 0, "size": 0},
                        False, msg)
         return {"ok": False, "msg": msg}
@@ -4572,13 +4579,13 @@ def _auto_backup_loop():
     time.sleep(120)
     while True:
         try:
-            today = datetime.datetime.now().strftime("%Y-%m-%d")
+            today = now_cn().strftime("%Y-%m-%d")
             settings = get_settings()
             lc = settings.get("local_backup", {})
             cc = settings.get("cloud_backup", {})
             if lc.get("enabled", True) and _last_backup_date["local"] != today:
                 target_hm = str(lc.get("time", "02:00"))
-                now_hm = datetime.datetime.now().strftime("%H:%M")
+                now_hm = now_cn().strftime("%H:%M")
                 if now_hm >= target_hm:
                     run_local_backup()
                     _last_backup_date["local"] = today
