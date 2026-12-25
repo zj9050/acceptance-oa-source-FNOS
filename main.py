@@ -412,7 +412,7 @@ def db():
             conn = sqlite3.connect(DB_PATH, timeout=10)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA busy_timeout=10000")
             # 登记到请求级上下文：即使路由中途抛异常，请求结束时也兜底关闭，避免连接持有写事务导致 database is locked
@@ -512,7 +512,7 @@ def _backfill_dup(conn):
     for r in pending:
         bid = r["board_id"]
         if bid not in cols_cache:
-            cols_cache[bid] = load_columns(bid)
+            cols_cache[bid] = load_columns(bid, conn)
         cols = cols_cache[bid]
         try:
             d = json.loads(r["data"] or "{}")
@@ -579,7 +579,7 @@ def _backfill_cells(conn):
     for r in rows:
         bid = r["board_id"]
         if bid not in cols_cache:
-            cols_cache[bid] = load_columns(bid)
+            cols_cache[bid] = load_columns(bid, conn)
         cols = cols_cache[bid]
         try:
             d = json.loads(r["data"] or "{}")
@@ -1428,7 +1428,7 @@ def _restore_board_records(bid, snap_path):
     finally:
         snap.close()
     conn = db()
-    cols = load_columns(bid)
+    cols = load_columns(bid, conn)
     try:
         conn.execute("DELETE FROM records WHERE board_id=?", (bid,))
         conn.execute("DELETE FROM record_cells WHERE board_id=?", (bid,))
@@ -1865,14 +1865,19 @@ def delete_user(uid):
 
 
 # ---------- 动态列配置 ----------
-def load_columns(board_id=None):
-    conn = db()
+def load_columns(board_id=None, conn=None):
+    # conn 为 None 时自建请求级连接并负责关闭；传入连接（如启动回填的主连接写事务）
+    # 时复用且不关闭，避免在同一写事务内另开第二连接争锁导致 database is locked。
+    own = conn is None
+    if own:
+        conn = db()
     if board_id is None:
         rows = conn.execute("SELECT * FROM columns ORDER BY sort_order ASC, id ASC").fetchall()
     else:
         rows = conn.execute("SELECT * FROM columns WHERE board_id=? ORDER BY sort_order ASC, id ASC",
                             (board_id,)).fetchall()
-    conn.close()
+    if own:
+        conn.close()
     cols = []
     for r in rows:
         try:
