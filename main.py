@@ -1037,6 +1037,7 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_cells_board ON record_cells(board_id, cid);
     CREATE INDEX IF NOT EXISTS idx_cells_num ON record_cells(board_id, cid, num_val);
     CREATE INDEX IF NOT EXISTS idx_cells_date ON record_cells(board_id, cid, date_key);
+    CREATE INDEX IF NOT EXISTS idx_cells_text ON record_cells(board_id, cid, text_val);
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS user_settings(
         user_id INTEGER NOT NULL,
@@ -2147,15 +2148,24 @@ def _filter_row(rec, cols, fmap, kw, special=""):
     return True
 
 
-def _pushdown_candidate_ids(conn, bid, cols, fmap):
-    """把可严格等价的条件（勾选等值、日期/数值区间）下推到 SQLite，返回候选记录 id 集合；
-    无可下推条件时返回 None（不收紧候选集）。拼音关键词、not/or 关系、无效数据定位等口径
-    仍由 Python 精筛兜底，下推只做候选集收紧，保证不漏召回。"""
+def _subq_ids(conn, where, params):
+    """在派生子表上按条件取命中记录 id 集合（只扫子表，不回 JOIN 主表）。"""
+    sql = "SELECT record_id FROM record_cells WHERE " + " AND ".join(where)
+    return {str(x[0]) for x in conn.execute(sql, params).fetchall()}
+
+
+def _pushdown_candidate_ids(conn, bid, cols, fmap, all_ids=None):
+    """把勾选等值条件下推到 record_cells 子表，返回候选记录 id 集合；无可下推条件时返回
+    None（不收紧候选集）。拼音关键词、not/or 关系、日期区间、数值区间、无效数据定位等口径
+    仍由 Python 精筛兜底，下推只做候选集收紧，保证不漏召回。
+
+    实现要点：只在派生子表上做等值扫描取 record_id，多个 AND 条件在 Python 侧取交集，避免
+    回 JOIN records 主表导致相关子查询逐条回表、索引失效。日期/数值区间不在此下推：区间命中
+    行数多时需逐行回表取 record_id，扫描代价反而高于内存兜底，交给 Python 遍历更稳定。"""
     if bid is None:
         return None
-    where = ["r.board_id = ?"]
-    params = [bid]
     pushed = False
+    cand = None
     for c in cols:
         cid = str(c["id"])
         f = (fmap or {}).get(cid) or {}
@@ -2167,42 +2177,16 @@ def _pushdown_candidate_ids(conn, bid, cols, fmap):
             vals = [str(x) for x in checked]
             if vals:
                 ph = ",".join("?" * len(vals))
-                where.append(
-                    "EXISTS (SELECT 1 FROM record_cells c WHERE c.record_id=r.id "
-                    f"AND c.board_id=? AND c.cid=? AND c.text_val IN ({ph}))")
-                params += [bid, cid] + vals
+                where = ["board_id=?", "cid=?", f"text_val IN ({ph})"]
+                params = [bid, cid] + vals
+                subset = _subq_ids(conn, where, params)
                 pushed = True
-        if ctype == "date":
-            frm, to = f.get("from") or "", f.get("to") or ""
-            if frm or to:
-                cond, cond_params = [], []
-                if frm:
-                    cond.append("c.date_key >= ?"); cond_params.append(frm)
-                if to:
-                    cond.append("c.date_key <= ?"); cond_params.append(to)
-                where.append(
-                    "EXISTS (SELECT 1 FROM record_cells c WHERE c.record_id=r.id "
-                    "AND c.board_id=? AND c.cid=? AND " + " AND ".join(cond) + ")")
-                params += [bid, cid] + cond_params
-                pushed = True
-        elif ctype == "number":
-            lo = parse_num(f["min"]) if f.get("min", "") not in ("", None) else None
-            hi = parse_num(f["max"]) if f.get("max", "") not in ("", None) else None
-            if lo is not None or hi is not None:
-                cond, cond_params = [], []
-                if lo is not None:
-                    cond.append("c.num_val >= ?"); cond_params.append(lo)
-                if hi is not None:
-                    cond.append("c.num_val <= ?"); cond_params.append(hi)
-                where.append(
-                    "EXISTS (SELECT 1 FROM record_cells c WHERE c.record_id=r.id "
-                    "AND c.board_id=? AND c.cid=? AND " + " AND ".join(cond) + ")")
-                params += [bid, cid] + cond_params
-                pushed = True
+                cand = subset if cand is None else (cand & subset)
+                if not cand:
+                    return set()
     if not pushed:
         return None
-    sql = "SELECT r.id FROM records r WHERE " + " AND ".join(where)
-    return {str(x[0]) for x in conn.execute(sql, params).fetchall()}
+    return cand
 
 
 def _sort_rows(rows, cols, sort_col, sort_dir):
@@ -2562,9 +2546,10 @@ def list_records():
 
     active_filter = bool(kw) or bool(special) or _filter_active(fmap)
     if active_filter:
+        all_ids = {str(r["id"]) for r in records}
         conn2 = db()
         try:
-            cand = _pushdown_candidate_ids(conn2, bid, cols, fmap)
+            cand = _pushdown_candidate_ids(conn2, bid, cols, fmap, all_ids)
         finally:
             conn2.close()
         base = records
@@ -3597,9 +3582,10 @@ def _export_rows(body, cols, board_id=None):
         fmap = _parse_filters(fraw)
     special = (body.get("special") or "").strip()
     if kw or special or fmap:
+        all_ids = {str(r["id"]) for r in records}
         conn2 = db()
         try:
-            cand = _pushdown_candidate_ids(conn2, board_id, cols, fmap)
+            cand = _pushdown_candidate_ids(conn2, board_id, cols, fmap, all_ids)
         finally:
             conn2.close()
         base = records
