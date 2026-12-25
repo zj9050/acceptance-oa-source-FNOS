@@ -412,7 +412,7 @@ def db():
             conn = sqlite3.connect(DB_PATH, timeout=10)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA journal_mode=DELETE")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA busy_timeout=10000")
             # 登记到请求级上下文：即使路由中途抛异常，请求结束时也兜底关闭，避免连接持有写事务导致 database is locked
@@ -526,10 +526,72 @@ def _backfill_dup(conn):
     conn.commit()
 
 
+def _cells_for_record(vals, cols):
+    """按列规范化出检索子表单元：返回 [(cid, text_val, num_val, date_key), ...]。
+
+    口径与 row_out / _filter_row 保持一致：number 走 parse_num 容错解析，
+    date 走 normalize_date_key 归一，file 存文件名拼接，其余存原始显示值。
+    """
+    out = []
+    for c in cols:
+        cid = str(c["id"])
+        raw = str(vals.get(cid, "") or "")
+        num_val, date_key = None, ""
+        if c["type"] == "file":
+            atts = parse_file_list(raw)
+            text_val = " ".join(a.get("name", "") for a in atts)
+        elif c["type"] == "number":
+            num_val = parse_num(raw)
+            text_val = raw
+        elif c["type"] == "date":
+            date_key = normalize_date_key(raw)
+            text_val = raw
+        else:
+            text_val = raw
+        out.append((cid, text_val, num_val, date_key))
+    return out
+
+
+def _sync_cells(conn, rid, bid, vals, cols):
+    """增量重建某条记录在检索子表中的单元；调用方负责事务提交。"""
+    conn.execute("DELETE FROM record_cells WHERE record_id=?", (rid,))
+    rows = [(rid, bid, cid, tv, nv, dk)
+            for cid, tv, nv, dk in _cells_for_record(vals, cols)]
+    if rows:
+        conn.executemany(
+            "INSERT INTO record_cells(record_id,board_id,cid,text_val,num_val,date_key) "
+            "VALUES(?,?,?,?,?,?)", rows)
+
+
+def _backfill_cells(conn):
+    """旧库 / 备份还原后：检索子表为空时按主表全量重建，保证派生索引自愈。"""
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    if "record_cells" not in tables:
+        return
+    filled = conn.execute("SELECT COUNT(*) FROM record_cells").fetchone()[0]
+    if filled:
+        return
+    rows = conn.execute("SELECT id, board_id, data FROM records").fetchall()
+    if not rows:
+        return
+    cols_cache = {}
+    for r in rows:
+        bid = r["board_id"]
+        if bid not in cols_cache:
+            cols_cache[bid] = load_columns(bid)
+        cols = cols_cache[bid]
+        try:
+            d = json.loads(r["data"] or "{}")
+        except Exception:
+            d = {}
+        _sync_cells(conn, r["id"], bid, d, cols)
+    conn.commit()
+
+
 def new_rid():
     """生成记录主键：R + 12 位十六进制，避免与存量记录 ID 碰撞。"""
     return "R" + uuid.uuid4().hex[:12].upper()
-
 
 # ---------- 多数据表（boards）与按表授权 ----------
 PERMS = ("none", "read", "edit")
@@ -961,6 +1023,20 @@ def init_db():
     );
     CREATE INDEX IF NOT EXISTS idx_records_created ON records(created_at);
     CREATE INDEX IF NOT EXISTS idx_records_updated ON records(updated_at);
+    -- 检索子表：按 记录×列 冗余规范化后的文本/数值/日期键，供过滤、区间、排序、计数下推到 SQLite；
+    -- 主表 data JSON 仍为权威数据源，本子表为可重建的派生索引，写入时增量同步、启动/旧库回填自愈。
+    CREATE TABLE IF NOT EXISTS record_cells(
+        record_id TEXT NOT NULL,
+        board_id INTEGER NOT NULL,
+        cid TEXT NOT NULL,
+        text_val TEXT DEFAULT '',
+        num_val REAL,
+        date_key TEXT DEFAULT '',
+        PRIMARY KEY(record_id, cid)
+    );
+    CREATE INDEX IF NOT EXISTS idx_cells_board ON record_cells(board_id, cid);
+    CREATE INDEX IF NOT EXISTS idx_cells_num ON record_cells(board_id, cid, num_val);
+    CREATE INDEX IF NOT EXISTS idx_cells_date ON record_cells(board_id, cid, date_key);
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS user_settings(
         user_id INTEGER NOT NULL,
@@ -1049,6 +1125,8 @@ def init_db():
     # 冗余重复键索引 + 历史记录回填，让重复校验走 SQL 索引，避免保存时全表 JSON 扫描
     conn.execute("CREATE INDEX IF NOT EXISTS idx_records_board_dup ON records(board_id, _dup)")
     _backfill_dup(conn)
+    # 检索子表索引 + 历史记录回填，让过滤/区间/排序/计数可下推到 SQLite
+    _backfill_cells(conn)
     for u in DEFAULT_USERS:
         conn.execute("INSERT OR IGNORE INTO users(username,password,role,display) VALUES(?,?,?,?)",
                      (u["username"], u["password"], u["role"], u["display"]))
@@ -1096,6 +1174,19 @@ ROLES = {"admin": "超级管理员", "editor": "编辑员", "viewer": "普通用
 
 def current_user():
     return session.get("user", {}) if session else {}
+
+
+def _actor_display_map(conn):
+    """账号 -> 显示名 映射；显示名为空则不进映射，由前端回退显示账号。"""
+    mp = {}
+    try:
+        for r in conn.execute("SELECT username, display FROM users"):
+            d = (r["display"] or "").strip()
+            if d:
+                mp[r["username"]] = d
+    except Exception:
+        pass
+    return mp
 
 
 def log_action(action, target="", detail=""):
@@ -1340,6 +1431,7 @@ def _restore_board_records(bid, snap_path):
     cols = load_columns(bid)
     try:
         conn.execute("DELETE FROM records WHERE board_id=?", (bid,))
+        conn.execute("DELETE FROM record_cells WHERE board_id=?", (bid,))
         for r in rows:
             try:
                 d = json.loads(r["data"] or "{}")
@@ -1354,6 +1446,7 @@ def _restore_board_records(bid, snap_path):
                 "VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (r["id"], r["data"], r["_py"], r["created_at"], r["updated_at"],
                  r["created_by"], r["updated_by"], r["seq"], bid, dup))
+            _sync_cells(conn, r["id"], bid, d, cols)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1600,6 +1693,7 @@ def delete_board(bid):
             pass
     refs = _referenced_att_files(conn)
     conn.execute("DELETE FROM records WHERE board_id=?", (bid,))
+    conn.execute("DELETE FROM record_cells WHERE board_id=?", (bid,))
     conn.execute("DELETE FROM record_versions WHERE board_id=?", (bid,))
     conn.execute("DELETE FROM board_versions WHERE board_id=?", (bid,))
     conn.execute("DELETE FROM columns WHERE board_id=?", (bid,))
@@ -1689,8 +1783,9 @@ def list_audit_logs():
     conn = db()
     rows = conn.execute("SELECT ts,actor,action,target,detail FROM audit_log ORDER BY id DESC LIMIT ?",
                         (limit,)).fetchall()
+    mp = _actor_display_map(conn)
     conn.close()
-    return jsonify({"ok": True, "logs": [dict(r) for r in rows]})
+    return jsonify({"ok": True, "logs": [dict(r, actor_display=mp.get(r["actor"], "")) for r in rows]})
 
 
 @app.route("/api/users", methods=["POST"])
@@ -2047,6 +2142,64 @@ def _filter_row(rec, cols, fmap, kw, special=""):
     return True
 
 
+def _pushdown_candidate_ids(conn, bid, cols, fmap):
+    """把可严格等价的条件（勾选等值、日期/数值区间）下推到 SQLite，返回候选记录 id 集合；
+    无可下推条件时返回 None（不收紧候选集）。拼音关键词、not/or 关系、无效数据定位等口径
+    仍由 Python 精筛兜底，下推只做候选集收紧，保证不漏召回。"""
+    if bid is None:
+        return None
+    where = ["r.board_id = ?"]
+    params = [bid]
+    pushed = False
+    for c in cols:
+        cid = str(c["id"])
+        f = (fmap or {}).get(cid) or {}
+        if not f:
+            continue
+        ctype = c["type"]
+        checked = f.get("checked")
+        if checked and isinstance(checked, list) and ctype in ("text", "select", "date"):
+            vals = [str(x) for x in checked]
+            if vals:
+                ph = ",".join("?" * len(vals))
+                where.append(
+                    "EXISTS (SELECT 1 FROM record_cells c WHERE c.record_id=r.id "
+                    f"AND c.board_id=? AND c.cid=? AND c.text_val IN ({ph}))")
+                params += [bid, cid] + vals
+                pushed = True
+        if ctype == "date":
+            frm, to = f.get("from") or "", f.get("to") or ""
+            if frm or to:
+                cond, cond_params = [], []
+                if frm:
+                    cond.append("c.date_key >= ?"); cond_params.append(frm)
+                if to:
+                    cond.append("c.date_key <= ?"); cond_params.append(to)
+                where.append(
+                    "EXISTS (SELECT 1 FROM record_cells c WHERE c.record_id=r.id "
+                    "AND c.board_id=? AND c.cid=? AND " + " AND ".join(cond) + ")")
+                params += [bid, cid] + cond_params
+                pushed = True
+        elif ctype == "number":
+            lo = parse_num(f["min"]) if f.get("min", "") not in ("", None) else None
+            hi = parse_num(f["max"]) if f.get("max", "") not in ("", None) else None
+            if lo is not None or hi is not None:
+                cond, cond_params = [], []
+                if lo is not None:
+                    cond.append("c.num_val >= ?"); cond_params.append(lo)
+                if hi is not None:
+                    cond.append("c.num_val <= ?"); cond_params.append(hi)
+                where.append(
+                    "EXISTS (SELECT 1 FROM record_cells c WHERE c.record_id=r.id "
+                    "AND c.board_id=? AND c.cid=? AND " + " AND ".join(cond) + ")")
+                params += [bid, cid] + cond_params
+                pushed = True
+    if not pushed:
+        return None
+    sql = "SELECT r.id FROM records r WHERE " + " AND ".join(where)
+    return {str(x[0]) for x in conn.execute(sql, params).fetchall()}
+
+
 def _sort_rows(rows, cols, sort_col, sort_dir):
     if not sort_col:
         return rows
@@ -2192,7 +2345,22 @@ def update_column(cid):
             conn.close(); return jsonify({"ok": False, "msg": "选项类型至少需要一个选项"}), 400
     conn.execute("UPDATE columns SET name=?, type=?, options=? WHERE id=?",
                  (name, ctype, json.dumps(opts, ensure_ascii=False), cid))
-    conn.commit(); conn.close()
+    conn.commit()
+    # 列类型变化会改变子表派生值（数值/日期键），按新列集重建该表检索子表
+    if row["type"] != ctype:
+        cols_new = load_columns(bid)
+        conn3 = db()
+        try:
+            for r in conn3.execute("SELECT id, data FROM records WHERE board_id=?", (bid,)).fetchall():
+                try:
+                    d = json.loads(r["data"] or "{}")
+                except Exception:
+                    d = {}
+                _sync_cells(conn3, r["id"], bid, d, cols_new)
+            conn3.commit()
+        finally:
+            conn3.close()
+    conn.close()
     invalidate_cache(bid)
     log_action("更新列", f"表{bid} #{cid} {name}", f"类型 {ctype}")
     return jsonify({"ok": True, "msg": "列已更新"})
@@ -2223,6 +2391,7 @@ def delete_column(cid):
         )
         conn.execute("UPDATE records SET data=?, _dup=? WHERE id=?",
                      (json.dumps(data, ensure_ascii=False), dup, r["id"]))
+        _sync_cells(conn, r["id"], bid, data, cols)
     conn.execute("DELETE FROM columns WHERE id=?", (cid,))
     conn.commit(); conn.close()
     invalidate_cache(bid)
@@ -2388,7 +2557,15 @@ def list_records():
 
     active_filter = bool(kw) or bool(special) or _filter_active(fmap)
     if active_filter:
-        filtered = [r for r in records if _filter_row(r, cols, fmap, kw, special)]
+        conn2 = db()
+        try:
+            cand = _pushdown_candidate_ids(conn2, bid, cols, fmap)
+        finally:
+            conn2.close()
+        base = records
+        if cand is not None:
+            base = [r for r in base if str(r["id"]) in cand]
+        filtered = [r for r in base if _filter_row(r, cols, fmap, kw, special)]
     else:
         filtered = records
     filtered = _sort_rows(filtered, cols, sort_col, sort_dir)
@@ -2470,6 +2647,7 @@ def create_record():
     dup_key = _dup_key(vals, cols)
     conn.execute("INSERT INTO records(id,data,_py,created_at,updated_at,created_by,updated_by,seq,board_id,_dup) VALUES(?,?,?,?,?,?,?,?,?,?)",
                  (rid, json.dumps(vals, ensure_ascii=False), py, now, now, actor, actor, seq, bid, dup_key))
+    _sync_cells(conn, rid, bid, vals, cols)
     _save_version(conn, rid, bid, "create", {}, vals, vals, actor, 0)
     conn.commit(); conn.close()
     _prune_versions()
@@ -2508,6 +2686,7 @@ def update_record(rid):
     dup = _count_duplicates(conn, vals, cols, bid, exclude_id=rid)
     conn.execute("UPDATE records SET data=?, _py=?, updated_at=?, updated_by=?, _dup=? WHERE id=?",
                  (json.dumps(vals, ensure_ascii=False), py, now, actor, _dup_key(vals, cols), rid))
+    _sync_cells(conn, rid, bid, vals, cols)
     _save_version(conn, rid, bid, "update", before, vals, vals, actor, 0)
     seq_val = row["seq"]; created_at_val = row["created_at"]; created_by_val = row["created_by"]
     conn.commit(); conn.close()
@@ -2557,6 +2736,7 @@ def bulk_delete_records():
             pending_atts[row["id"]] = set()
         _save_version(conn, row["id"], bid, "delete", data, {}, data, actor, 1)
         conn.execute("DELETE FROM records WHERE id=? AND board_id=?", (row["id"], bid))
+        conn.execute("DELETE FROM record_cells WHERE record_id=?", (row["id"],))
         removed += 1
     # 仅删除已无任何记录引用的附件；仍被其余记录引用的保留，避免误删共享图片
     refs = _referenced_att_files(conn)
@@ -2601,6 +2781,7 @@ def delete_record(rid):
         pass
     _save_version(conn, rid, bid, "delete", old_data, {}, old_data, actor, 1)
     conn.execute("DELETE FROM records WHERE id=? AND board_id=?", (rid, bid))
+    conn.execute("DELETE FROM record_cells WHERE record_id=?", (rid,))
     conn.commit()
     refs = _referenced_att_files(conn)
     for fn in att_files:
@@ -2640,9 +2821,11 @@ def record_versions_list(rid):
         "FROM record_versions WHERE record_id=? AND board_id=? ORDER BY id DESC",
         (rid, bid)).fetchall()
     cur = conn.execute("SELECT data FROM records WHERE id=? AND board_id=?", (rid, bid)).fetchone()
+    mp = _actor_display_map(conn)
     conn.close()
     versions = [{
-        "id": r["id"], "action": r["action"], "actor": r["actor"], "name": r["name"] or "", "ts": r["ts"],
+        "id": r["id"], "action": r["action"], "actor": r["actor"],
+        "actor_display": mp.get(r["actor"], ""), "name": r["name"] or "", "ts": r["ts"],
         "before": _parse_json_field(r["before"]), "after": _parse_json_field(r["after"]),
         "snapshot": _parse_json_field(r["snapshot"]), "deleted": r["deleted"],
     } for r in rows]
@@ -2666,9 +2849,11 @@ def record_version_preview(rid, vid):
         conn.close()
         return jsonify({"ok": False, "msg": "版本不存在"}), 404
     cur = conn.execute("SELECT data FROM records WHERE id=? AND board_id=?", (rid, bid)).fetchone()
+    mp = _actor_display_map(conn)
     conn.close()
     return jsonify({"ok": True, "version": {
-        "id": ver["id"], "action": ver["action"], "actor": ver["actor"], "name": ver["name"] or "", "ts": ver["ts"],
+        "id": ver["id"], "action": ver["action"], "actor": ver["actor"],
+        "actor_display": mp.get(ver["actor"], ""), "name": ver["name"] or "", "ts": ver["ts"],
         "before": _parse_json_field(ver["before"]), "after": _parse_json_field(ver["after"]),
         "snapshot": _parse_json_field(ver["snapshot"]), "deleted": ver["deleted"]},
         "current": _parse_json_field(cur["data"]) if cur else None, "exists": cur is not None})
@@ -2700,6 +2885,7 @@ def record_rollback(rid):
         py = py_blob(snapshot, cols)
         conn.execute("UPDATE records SET data=?, _py=?, updated_at=?, updated_by=?, _dup=? WHERE id=?",
                      (json.dumps(snapshot, ensure_ascii=False), py, now, actor, _dup_key(snapshot, cols), rid))
+        _sync_cells(conn, rid, bid, snapshot, cols)
         _save_version(conn, rid, bid, "rollback", before, snapshot, snapshot, actor, 0)
         msg = "已回退到所选版本"
     else:
@@ -2710,6 +2896,7 @@ def record_rollback(rid):
             "VALUES(?,?,?,?,?,?,?,?,?,?)",
             (rid, json.dumps(snapshot, ensure_ascii=False), py, now, now, actor, actor, seq, bid,
              _dup_key(snapshot, cols)))
+        _sync_cells(conn, rid, bid, snapshot, cols)
         _save_version(conn, rid, bid, "restore", {}, snapshot, snapshot, actor, 0)
         msg = "已恢复被删除的记录"
     conn.commit(); conn.close()
@@ -2778,10 +2965,12 @@ def board_versions_list(bid):
         "SELECT id, rows, action, actor, name, ts, deleted FROM board_versions "
         "WHERE board_id=? ORDER BY id DESC", (bid,)).fetchall()
     cur = conn.execute("SELECT COUNT(*) c FROM records WHERE board_id=?", (bid,)).fetchone()["c"]
+    mp = _actor_display_map(conn)
     conn.close()
     versions = [{
         "id": r["id"], "rows": r["rows"], "action": r["action"],
-        "actor": r["actor"], "name": r["name"] or "", "ts": r["ts"], "deleted": r["deleted"],
+        "actor": r["actor"], "actor_display": mp.get(r["actor"], ""),
+        "name": r["name"] or "", "ts": r["ts"], "deleted": r["deleted"],
     } for r in rows]
     return jsonify({"ok": True, "board_id": bid, "current": cur, "versions": versions})
 
@@ -2793,6 +2982,7 @@ def board_version_preview(bid, vid):
         return jsonify({"ok": False, "msg": "无权查看该数据表"}), 403
     conn = db()
     ver = conn.execute("SELECT * FROM board_versions WHERE id=? AND board_id=?", (vid, bid)).fetchone()
+    mp = _actor_display_map(conn)
     conn.close()
     if not ver:
         return jsonify({"ok": False, "msg": "版本不存在"}), 404
@@ -2813,7 +3003,8 @@ def board_version_preview(bid, vid):
             snap.close()
     return jsonify({"ok": True, "version": {
         "id": ver["id"], "rows": ver["rows"], "action": ver["action"],
-        "actor": ver["actor"], "name": ver["name"] or "", "ts": ver["ts"], "deleted": ver["deleted"]},
+        "actor": ver["actor"], "actor_display": mp.get(ver["actor"], ""),
+        "name": ver["name"] or "", "ts": ver["ts"], "deleted": ver["deleted"]},
         "samples": samples})
 
 
@@ -2879,11 +3070,15 @@ def board_versions_log(bid):
         return jsonify({"ok": False, "msg": "无权查看该数据表"}), 403
     conn = db()
     rows = conn.execute(
-        "SELECT record_id, action, actor, name, ts FROM record_versions "
+        "SELECT record_id, action, actor, name, ts, before, after FROM record_versions "
         "WHERE board_id=? ORDER BY id DESC LIMIT 200", (bid,)).fetchall()
+    mp = _actor_display_map(conn)
     conn.close()
     log = [{"record_id": r["record_id"], "action": r["action"], "actor": r["actor"],
-            "name": r["name"] or "", "ts": r["ts"]} for r in rows]
+            "actor_display": mp.get(r["actor"], ""),
+            "name": r["name"] or "", "ts": r["ts"],
+            "before": _parse_json_field(r["before"]), "after": _parse_json_field(r["after"])}
+           for r in rows]
     return jsonify({"ok": True, "versions": log})
 
 
@@ -3252,6 +3447,7 @@ def import_records():
             _snapshot_db("pre-import")
             conn.execute("DELETE FROM records WHERE board_id=?", (bid,))
             conn.execute("DELETE FROM record_versions WHERE board_id=?", (bid,))
+            conn.execute("DELETE FROM record_cells WHERE board_id=?", (bid,))
             existing_keys = set()
         else:
             old = conn.execute("SELECT data FROM records WHERE board_id=?", (bid,)).fetchall()
@@ -3300,6 +3496,7 @@ def import_records():
                     rid = new_rid()
             if not inserted:
                 raise sqlite3.IntegrityError("记录 ID 生成后仍碰撞，请重试导入")
+            _sync_cells(conn, rid, bid, cleaned, cols)
             existing_keys.add(key)
             batch_keys.add(key)
             added += 1
@@ -3395,7 +3592,15 @@ def _export_rows(body, cols, board_id=None):
         fmap = _parse_filters(fraw)
     special = (body.get("special") or "").strip()
     if kw or special or fmap:
-        records = [r for r in records if _filter_row(r, cols, fmap, kw, special)]
+        conn2 = db()
+        try:
+            cand = _pushdown_candidate_ids(conn2, board_id, cols, fmap)
+        finally:
+            conn2.close()
+        base = records
+        if cand is not None:
+            base = [r for r in base if str(r["id"]) in cand]
+        records = [r for r in base if _filter_row(r, cols, fmap, kw, special)]
     checked = body.get("checkedIds") or []
     if checked:
         cset = {str(x) for x in checked}
@@ -4156,7 +4361,7 @@ def backups_cloud_mkdir():
 
 # ---------- 一键备份 / 一键恢复 ----------
 @app.route("/api/backup.zip")
-@admin_required
+@login_required
 def backup_zip():
     conn = db()
     rec_n = conn.execute("SELECT COUNT(*) c FROM records").fetchone()["c"]
@@ -4329,6 +4534,7 @@ def clear_all_data():
     conn = db()
     try:
         conn.execute("DELETE FROM records")
+        conn.execute("DELETE FROM record_cells")
         conn.execute("DELETE FROM record_versions")
         conn.execute("DELETE FROM board_versions")
         conn.execute("DELETE FROM columns")
