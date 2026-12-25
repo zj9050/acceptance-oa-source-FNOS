@@ -1760,6 +1760,10 @@ let selectedIds = new Set();   // 跨页勾选的记录 id（用于批量删除/
 let pendingList = [];          // 待导出记录：[{id, snap, cols, v, att}]，按加入先后排序，本地按表持久化、去重
 let specialFilter = "";       // 快捷定位：empty / num_bad / date_bad / ""
 let _stateRestored = false;   // 视图状态是否已在首屏恢复过
+// 切表时按表内存缓存视图快照（关键词/列筛选/页码/排序/快捷定位/滚动位置），切回原样恢复
+const boardViewCache = {};
+let _pendingView = null;     // 即将恢复的视图快照（切表重取前暂存）
+let _pendingScroll = 0;       // 待恢复的表格滚动位置
 
 let sel = null;
 let anchor = null;
@@ -1889,6 +1893,35 @@ function resetBoardState(){
   facetLoaded={}; facetPending={}; facetCache={};
   const cs=$("checkedStat"); if(cs) cs.style.display="none";
 }
+// 切出当前表前，把当前视图状态存入按表缓存
+function snapshotCurrentView(){
+  if(CUR_BOARD_ID==null) return;
+  const card=$("tableCard");
+  boardViewCache[CUR_BOARD_ID] = {
+    kw:($("fGlobal").value||"").trim(),
+    filters:serializeFilters(),
+    sort:{col:sortState.col, dir:sortState.dir},
+    page:PAGE,
+    special:specialFilter,
+    scrollTop: card?card.scrollTop:0
+  };
+}
+// 把快照应用到当前表（此时 COLS / F 已就绪）
+function applyViewSnapshot(snap){
+  if(!snap) return;
+  if(snap.kw!=null) $("fGlobal").value=snap.kw;
+  specialFilter=snap.special||"";
+  if($("specialFilter")) $("specialFilter").value=specialFilter;
+  if(snap.filters) COLS.forEach(c=>{
+    const f=F[c.id], o=snap.filters[c.id]; if(!f||!o) return;
+    f.kw=o.kw||""; f.rel=o.rel||"and"; f.from=o.from||""; f.to=o.to||"";
+    f.min=o.min??""; f.max=o.max??"";
+    f.checked=o.checked&&o.checked.length?new Set(o.checked.map(String)):null;
+  });
+  if(snap.page) PAGE=Math.max(1,parseInt(snap.page)||1);
+  if(snap.sort) sortState={col:snap.sort.col||"",dir:snap.sort.dir||""};
+  _pendingScroll=snap.scrollTop||0;
+}
 function renderTabs(){
   const box=$("boardTabs"); if(!box) return;
   box.innerHTML="";
@@ -1981,9 +2014,13 @@ async function refreshBoards(){
 async function switchBoard(id){
   if(id===CUR_BOARD_ID) return;
   const b=BOARD_LIST.find(x=>x.id===id); if(!b) return;
+  snapshotCurrentView();                       // 切出前缓存当前表视图
+  closePop();                                  // 关闭残留的列筛选弹层
   CUR_BOARD_ID=id; CUR_PERM=b.perm||"read";
   renderRoleTag();
-  resetBoardState(); renderTabs();
+  resetBoardState();
+  _pendingView = boardViewCache[id] || null;    // 命中缓存则准备恢复
+  renderTabs();
   await loadRecords();
   reportActiveBoard();
 }
@@ -2014,7 +2051,7 @@ async function delBoard(id){
   try{
     const r=await fetch("/api/boards/"+id,{method:"DELETE"});
     const d=await r.json(); toast(d.msg,d.ok?"ok":"err");
-    if(d.ok){ await refreshBoards(); if(CUR_BOARD_ID===id){ const nb=BOARD_LIST[0]; if(nb) switchBoard(nb.id); } }
+    if(d.ok){ delete boardViewCache[id]; await refreshBoards(); if(CUR_BOARD_ID===id){ const nb=BOARD_LIST[0]; if(nb) switchBoard(nb.id); } }
   }catch(e){ toast("操作失败："+e,"err"); }
 }
 
@@ -2183,6 +2220,12 @@ async function loadRecords(){
     document.title = BOARD.name || "业务统计";
     facetCache = {};
     ensureFilters();
+    if(_pendingView){
+      const snap=_pendingView; _pendingView=null;
+      applyViewSnapshot(snap);
+      await loadRecords();   // 筛选/页码/排序由服务端处理，带快照条件重取一次
+      return;
+    }
     if(!_stateRestored){ restoreState(); restoreChecked(); _stateRestored = true; }
     // 剔除已不存在于库中的勾选 id（删除记录 / 恢复备份后避免计数虚高）
     if(Array.isArray(d.aliveChecked)){
@@ -2198,6 +2241,12 @@ async function loadRecords(){
     await settingsP;
     computeColWidths();
     applyFilter();
+    if(_pendingScroll){
+      const card=$("tableCard");
+      if(card) card.scrollTop=_pendingScroll;
+      _pendingScroll=0;
+      scheduleRender(false);
+    }
   }catch(e){ toast("加载失败："+e,"err"); }
 }
 
