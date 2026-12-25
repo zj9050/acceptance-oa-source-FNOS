@@ -334,6 +334,8 @@ select:focus{border-color:var(--primary-2);background-color:#fff;box-shadow:0 0 
 .table-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:auto;flex:1;min-height:0;position:relative}
 table{border-collapse:collapse;width:100%;min-width:1180px;table-layout:fixed}
 #headTable{position:sticky;top:0;z-index:10;background:#f5f7fa}
+/* 主表三表内在宽度跟随列宽总和：列少铺满容器，列多撑开由表格卡片横向滚动（类 WPS） */
+#headTable,#bodyTable,#addTable{width:max-content;min-width:100%}
 thead th{position:static;background:#f5f7fa;color:var(--muted);font-weight:600;font-size:12.5px;padding:10px 10px;text-align:var(--ta-h);border-bottom:1px solid var(--line);border-right:1px solid var(--line-soft);white-space:nowrap;overflow:hidden}
 /* 主体表内的隐藏基准表头：仅作为固定布局的列宽参照，不可见、不可点 */
 #bodyHead th{visibility:hidden;height:0 !important;padding:0 !important;border:0 !important;overflow:hidden}
@@ -350,7 +352,7 @@ tbody tr.row-checked:hover{background:#b2cef9}
 tbody tr.row-checked td{background:transparent}
 tbody tr.row-checked td.sel{background:var(--primary-soft)}
 .add-row td{background:#f5f7fa}
-#addTable{position:sticky;top:40px;z-index:9;background:#f5f7fa;table-layout:fixed;width:100%;min-width:1180px}
+#addTable{position:sticky;top:40px;z-index:9;background:#f5f7fa;table-layout:fixed}
 .add-cell{padding:4px 6px !important}
 .add-cell input,.add-cell select{width:100%;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12.5px;outline:none;background:#fff;height:32px;box-sizing:border-box}
 .add-cell textarea{width:100%;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12.5px;outline:none;background:#fff;min-height:32px;line-height:17px;box-sizing:border-box;resize:none;overflow:hidden}
@@ -582,6 +584,12 @@ th.drag-right{box-shadow:inset -3px 0 0 var(--primary)}
 .hv-cl-line b{font-weight:600}
 .hv-cl-rec{font-size:12px;color:var(--muted-2);font-family:ui-monospace,monospace}
 .hv-cl-time{font-size:12px;color:var(--muted-2);margin-top:2px}
+.hv-cl-diff{margin-top:4px;display:flex;flex-direction:column;gap:3px}
+.hv-cl-diff-line{font-size:12px;color:var(--muted);overflow-wrap:anywhere;line-height:1.5}
+.hv-cl-diff-line .df-key{color:var(--text);font-weight:500}
+.hv-cl-diff-old{color:var(--muted-2)}
+.hv-cl-diff-arrow{color:var(--muted-2);margin:0 3px}
+.hv-cl-diff-new{color:var(--text)}
 .hv-sum{font-size:11.5px;color:var(--muted);background:var(--line-soft);border-radius:6px;padding:1px 6px}
 
 /* 空状态引导 */
@@ -1106,8 +1114,16 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         </div>
       </div>
 
+      <div class="setting-card" id="exportBackupBlock" data-group="backup">
+        <div class="section-title">导出备份</div>
+        <div class="hint">完整备份包含全部记录、列配置与附件图片；下载后可在更换电脑或重装 Docker 时用于还原。</div>
+        <div class="filter-actions">
+          <button class="btn" onclick="downloadBackup()">一键导出备份</button>
+        </div>
+      </div>
+
       <div class="setting-card" id="adminBackupBlock" data-group="backup">
-        <div class="section-title">数据备份与恢复</div>
+        <div class="section-title">数据备份与恢复（管理员）</div>
         <div class="hint">完整备份包含全部记录、账号与列配置；更换飞牛或重装 Docker 后，用「一键导入」选择备份 zip 即可还原全部数据。</div>
         <div class="field">
           <label>数据存储位置（数据库与图片的保存目录，容器内绝对路径）</label>
@@ -1116,7 +1132,6 @@ input[type=color]{height:42px;width:72px;padding:5px;border:1px solid var(--line
         <div class="hint">更换目录后会自动迁移现有数据库与图片并重启生效；请确保该目录处于已挂载、可持久化的位置，否则重装容器后数据可能丢失。</div>
         <div class="filter-actions">
           <button class="btn" onclick="saveStorage()">保存存储位置</button>
-          <button class="btn" onclick="downloadBackup()">一键导出备份</button>
           <button class="btn ghost" onclick="$('restoreFile').click()">一键导入恢复</button>
           <button class="btn ghost" onclick="cleanOrphans()">清理孤立附件</button>
           <button class="btn danger" onclick="openClearAll()">清除所有数据</button>
@@ -2732,7 +2747,8 @@ function computeColWidths(){
     return Math.max(min, Math.min(cap, m * 13 + 20));
   });
   const idxW = 52, actW = !canEditNow() ? 0 : 66;
-  const available = Math.max(1180, (document.querySelector(".table-card")?.clientWidth || window.innerWidth) - 24) - idxW - actW;
+  const availW = (document.querySelector(".table-card")?.clientWidth || window.innerWidth) - 24;
+  const available = availW - idxW - actW;
   const used = pref.reduce((a,b)=>a+b,0);
   const leftover = Math.max(0, available - used);
   const freeIdx = COLS.map((c,i)=> saved[i]==null ? i : -1).filter(i=>i>=0);
@@ -4540,7 +4556,7 @@ async function openAudit(){
     const d = await r.json();
     if(!d.ok){ toast(d.msg,"err"); return; }
     const logs = d.logs || [];
-    $("auditBody").innerHTML = logs.length ? logs.map(l=>`<tr><td>${esc(l.ts)}</td><td>${esc(l.actor)}</td><td>${esc(l.action)}</td><td>${esc(l.target)}</td><td>${esc(l.detail||"")}</td></tr>`).join("")
+    $("auditBody").innerHTML = logs.length ? logs.map(l=>`<tr><td>${esc(l.ts)}</td><td>${esc(l.actor_display || l.actor)}</td><td>${esc(l.action)}</td><td>${esc(l.target)}</td><td>${esc(l.detail||"")}</td></tr>`).join("")
       : `<tr><td colspan="5" style="color:var(--muted-2)">暂无日志</td></tr>`;
     $("auditMask").classList.add("show");
   }catch(e){ toast("日志加载失败："+e,"err"); }
@@ -4655,7 +4671,7 @@ function hvSamplePreview(v){
 function hvCard(v, isCurrent){
   const label = HV_ACTION_LABEL[v.action]||v.action;
   const cls = HV_ACTION_CLS[v.action]||"hv-update";
-  const actor = v.actor||"";
+  const actor = v.actor_display || v.actor || "";
   const edit = canEditNow();
   const sel = HV_SELECTED && HV_SELECTED.id===v.id ? " selected" : "";
   const badge = isCurrent ? `<span class="hv-badge-current">当前状态</span>` : `<span class="hv-tag ${cls}">${label}</span>`;
@@ -4700,15 +4716,48 @@ function renderHistory(){
   $("hvRollbackBtn").disabled = !HV_SELECTED;
 }
 
+function hvColName(cid){
+  const c = COLS.find(x=>String(x.id)===String(cid));
+  return c ? c.name : String(cid);
+}
+function hvValStr(v){
+  if(v===null||v===undefined) return "";
+  if(Array.isArray(v)) return v.map(x=>hvValStr(x)).join("、");
+  return String(v).trim();
+}
+function hvDiffHtml(v){
+  const before = v.before||{}, after = v.after||{};
+  const keys = Object.keys(Object.assign({}, before, after));
+  const lines = [];
+  const MAX = 60;
+  const cut = s => { const t = String(s).replace(/\s*\n\s*/g," ").trim(); return t.length>MAX ? t.slice(0,MAX)+"…" : t; };
+  keys.forEach(k=>{
+    const o = hvValStr(before[k]), n = hvValStr(after[k]);
+    if(o===n) return;
+    const label = esc(hvColName(k));
+    if(!o && n){
+      lines.push(`<div class="hv-cl-diff-line"><span class="df-key">${label}</span> <span class="hv-cl-diff-new">${esc(cut(n))}</span></div>`);
+    }else if(o && !n){
+      lines.push(`<div class="hv-cl-diff-line"><span class="df-key">${label}</span> <span class="hv-cl-diff-old">${esc(cut(o))}（已清空）</span></div>`);
+    }else{
+      lines.push(`<div class="hv-cl-diff-line"><span class="df-key">${label}</span> <span class="hv-cl-diff-old">${esc(cut(o))}</span><span class="hv-cl-diff-arrow">→</span><span class="hv-cl-diff-new">${esc(cut(n))}</span></div>`);
+    }
+  });
+  if(!lines.length) return "";
+  return `<div class="hv-cl-diff">${lines.join("")}</div>`;
+}
+
 function collabItem(v, rid){
   const label = HV_ACTION_LABEL[v.action]||v.action;
-  const actor = v.actor||"未知";
+  const actor = v.actor_display || v.actor || "未知";
   const name = v.name ? `（${esc(v.name)}）` : "";
   const rec = rid ? ` <span class="hv-cl-rec">#${esc(String(rid).slice(-6))}</span>` : "";
+  const diff = hvDiffHtml(v);
   return `<div class="hv-cl-item">
     <span class="hv-cl-dot"></span>
     <div class="hv-cl-body">
       <div class="hv-cl-line"><b>${esc(actor)}</b> ${esc(label)}${rec}${name}</div>
+      ${diff}
       <div class="hv-cl-time">${esc(v.ts||"")}</div>
     </div>
   </div>`;
@@ -5589,7 +5638,7 @@ function confirmCloudDir(){
 
 // ---------- 完整备份 / 一键恢复 ----------
 async function downloadBackup(){
-  showBusy("正在打包完整备份（数据库 + 账号 + 列配置）…");
+  showBusy("正在打包完整备份（记录、列配置与附件）…");
   try{
     const r = await fetch("/api/backup.zip",{method:"GET",cache:"no-store"});
     if(!r.ok){ toast("备份打包失败","err"); return; }
