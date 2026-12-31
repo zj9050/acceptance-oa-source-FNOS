@@ -2,7 +2,7 @@
 
 本仓库存放验收统计 OA 的**业务源码**，供查阅与二次构建。运行镜像、离线第三方依赖、中文字体与部署脚本随离线交付包（fpk / 离线镜像）提供，不在本仓库内。面向最终用户的功能介绍与使用方法见 [README.md](README.md)。
 
-> 当前源码版本：**2.0.62**。
+> 当前源码版本：**2.0.63**。
 
 ## 目录结构
 
@@ -11,7 +11,7 @@
 | `main.py` | Flask 后端：登录鉴权、多数据表（boards）、按表授权（none / read / edit）、动态列配置、通用记录、类型校验、筛选 facet、待导出集合有序取数、导入导出、附件、备份还原、历史版本快照与回退、HTTPS 证书签发。 |
 | `pdf_report.py` | 通用表头 PDF 渲染：按列类型估算列宽，内置中文字体，分页不截断、页码居中。 |
 | `templates/index.html` | 单页前端：多表侧栏、新建 / 改名 / 删除 / 排序、按表授权矩阵、待导出清单、动态列表头、待填行、类型化筛选 / 编辑、权限显隐、设置页各分组。 |
-| `requirements.txt` | Python 依赖：Flask 3.0.3、openpyxl 3.1.5、pypinyin 0.55.0。 |
+| `requirements.txt` | Python 依赖：Flask 3.0.3、openpyxl 3.1.5、Pillow 10.4.0。 |
 | `Dockerfile` | 镜像构建脚本：基于已发布的上一版镜像覆盖源码，依赖已离线内置。 |
 | `tools/seed_export.py` | 读取业绩表 Excel，归一化日期 / 数值并生成拼音索引，输出种子 `records.json`（历史工具，运行期不加载）。 |
 | `tools/smoke_test.py` | 本地冒烟测试：录入、改名、导出 Excel 等流程校验。 |
@@ -53,8 +53,8 @@
 离线环境下基础镜像与 pip 依赖已预置。在有网环境基于上一版基础镜像覆盖源码重建：
 
 ```bash
-docker build -t performance-oa:2.0.62 .
-docker save performance-oa:2.0.62 | gzip > performance-oa.tar.gz
+docker build -t performance-oa:2.0.63 .
+docker save performance-oa:2.0.63 | gzip > performance-oa.tar.gz
 ```
 
 将生成的 `performance-oa.tar.gz` 放回部署包工程的 `image/` 目录后重新打包即可。
