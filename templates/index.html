@@ -3291,29 +3291,34 @@ async function copySelection(){
   if(!matrix || !matrix.length){ toast("所选区域没有可复制内容","warn"); return; }
   const tsv = matrix.map(r=>r.map(tsvCell).join("\t")).join("\n");
   const cellStyle = "border:1px solid #999;padding:6px;vertical-align:middle;white-space:pre-wrap";
-  const html = `<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;border-color:#999;width:100%">` +
-    matrix.map((r,ri)=>"<tr>"+r.map(x=>{
-      const tag = ri===0 ? "th" : "td";
-      return `<${tag} style="${cellStyle}">${htmlCell(x)}</${tag}>`;
-    }).join("")+"</tr>").join("") + "</table>";
+  const wrapCell = (x, tag)=>{
+    const inner = htmlCell(x) || "&nbsp;";
+    return `<${tag} style="${cellStyle}">${inner}</${tag}>`;
+  };
+  const tableRows = matrix.map(r=>{
+    return "<tr>"+r.map(x=>wrapCell(x,"td")).join("")+"</tr>";
+  }).join("");
+  const html = `<html><head><meta charset="utf-8"></head><body>`+
+    `<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;border-color:#999;width:100%">${tableRows}</table>`+
+    `</body></html>`;
   const withTimeout = (p, ms)=>Promise.race([p, new Promise((_,rej)=>setTimeout(()=>rej(new Error("clipboard timeout")),ms))]);
   let ok = false;
-  // 1) 优先纯文本写入（兼容性最好，不依赖 ClipboardItem）
+  // 1) 优先富文本剪贴板：同时写 HTML 表格与纯文本，WPS / Word 粘贴时按表格识别
   try{
-    if(navigator.clipboard && navigator.clipboard.writeText){
-      await withTimeout(navigator.clipboard.writeText(tsv), 1200);
+    if(navigator.clipboard && window.ClipboardItem && window.isSecureContext){
+      const item = new ClipboardItem({
+        "text/html": new Blob([html],{type:"text/html"}),
+        "text/plain": new Blob([tsv],{type:"text/plain"})
+      });
+      await withTimeout(navigator.clipboard.write([item]), 1200);
       ok = true;
     }
   }catch(e){ ok = false; }
-  // 2) 纯文本失败时尝试富文本（ClipboardItem，带超时，避免 Promise 永久挂起）
+  // 2) 富文本不可用或失败：降级纯文本 TSV
   if(!ok){
     try{
-      if(navigator.clipboard && window.ClipboardItem && window.isSecureContext){
-        const item = new ClipboardItem({
-          "text/plain": new Blob([tsv],{type:"text/plain"}),
-          "text/html": new Blob([html],{type:"text/html"})
-        });
-        await withTimeout(navigator.clipboard.write([item]), 1200);
+      if(navigator.clipboard && navigator.clipboard.writeText){
+        await withTimeout(navigator.clipboard.writeText(tsv), 1200);
         ok = true;
       }
     }catch(e){ ok = false; }
